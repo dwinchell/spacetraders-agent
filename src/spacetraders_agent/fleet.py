@@ -7,9 +7,9 @@ import contextlib
 import logging
 from typing import Any, Callable
 
-from startraders_agent.behaviors.miner import Miner
-from startraders_agent.orders.models import ShipOrders
-from startraders_agent.orders.source import OrdersSource, Snapshot
+from spacetraders_agent.behaviors.miner import Miner
+from spacetraders_agent.orders.models import ShipOrders
+from spacetraders_agent.orders.source import OrdersSource, Snapshot
 
 log = logging.getLogger(__name__)
 

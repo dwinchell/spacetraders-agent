@@ -19,7 +19,7 @@ import heapq
 import itertools
 from collections import Counter
 
-from startraders_agent.sched.task import Priority, Task
+from spacetraders_agent.sched.task import Priority, Task
 
 
 class TaskQueue:

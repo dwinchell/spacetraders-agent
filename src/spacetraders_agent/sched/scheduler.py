@@ -15,11 +15,11 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from startraders_agent.api.client import ApiResponse, Transport
-from startraders_agent.api.errors import TaskExpired, TransportError, error_from_response
-from startraders_agent.sched.limiter import RateLimiter
-from startraders_agent.sched.queue import TaskQueue
-from startraders_agent.sched.task import Priority, Task
+from spacetraders_agent.api.client import ApiResponse, Transport
+from spacetraders_agent.api.errors import TaskExpired, TransportError, error_from_response
+from spacetraders_agent.sched.limiter import RateLimiter
+from spacetraders_agent.sched.queue import TaskQueue
+from spacetraders_agent.sched.task import Priority, Task
 
 log = logging.getLogger(__name__)
 

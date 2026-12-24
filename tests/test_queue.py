@@ -1,7 +1,7 @@
 import pytest
 
-from startraders_agent.sched.queue import TaskQueue
-from startraders_agent.sched.task import Priority, Task
+from spacetraders_agent.sched.queue import TaskQueue
+from spacetraders_agent.sched.task import Priority, Task
 
 
 def task(ship, op="x", priority=Priority.REVENUE, not_before=0.0, expires=None):

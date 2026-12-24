@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from startraders_agent.sched.task import Priority, Task
+from spacetraders_agent.sched.task import Priority, Task
 
 
 def system_of(waypoint: str) -> str:

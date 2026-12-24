@@ -3,11 +3,11 @@ import time
 
 import pytest
 
-from startraders_agent.api.client import ApiResponse
-from startraders_agent.api.errors import ApiError, CooldownError, TransportError
-from startraders_agent.sched.limiter import RateLimiter
-from startraders_agent.sched.scheduler import Scheduler
-from startraders_agent.sched.task import Priority, Task
+from spacetraders_agent.api.client import ApiResponse
+from spacetraders_agent.api.errors import ApiError, CooldownError, TransportError
+from spacetraders_agent.sched.limiter import RateLimiter
+from spacetraders_agent.sched.scheduler import Scheduler
+from spacetraders_agent.sched.task import Priority, Task
 
 
 class FakeTransport:

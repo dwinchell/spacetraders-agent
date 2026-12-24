@@ -7,9 +7,9 @@ from typing import Any, Mapping, Protocol
 
 import httpx
 
-from startraders_agent import __version__
-from startraders_agent.api.errors import TransportError
-from startraders_agent.sched.task import Task
+from spacetraders_agent import __version__
+from spacetraders_agent.api.errors import TransportError
+from spacetraders_agent.sched.task import Task
 
 DEFAULT_BASE_URL = "https://api.spacetraders.io/v2"
 
@@ -46,7 +46,7 @@ class HttpTransport:
             headers={
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/json",
-                "User-Agent": f"startraders-agent/{__version__}",
+                "User-Agent": f"spacetraders-agent/{__version__}",
             },
         )
 

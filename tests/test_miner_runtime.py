@@ -4,10 +4,10 @@ from datetime import datetime, timezone
 
 from helpers import FIELD, MARKET, orders
 
-from startraders_agent.api.errors import ApiError, CooldownError, ErrorCode
-from startraders_agent.behaviors.miner import Miner, Phase
-from startraders_agent.state.store import Store
-from startraders_agent.surveys import SurveyCache
+from spacetraders_agent.api.errors import ApiError, CooldownError, ErrorCode
+from spacetraders_agent.behaviors.miner import Miner, Phase
+from spacetraders_agent.state.store import Store
+from spacetraders_agent.surveys import SurveyCache
 
 NOW = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
 

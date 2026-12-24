@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from startraders_agent.api.models import Cargo, CargoItem, Contract, Fuel, Market
-from startraders_agent.behaviors.miner import ShipFacts
-from startraders_agent.orders.models import API_VERSION, MinerSpec, ShipOrders
+from spacetraders_agent.api.models import Cargo, CargoItem, Contract, Fuel, Market
+from spacetraders_agent.behaviors.miner import ShipFacts
+from spacetraders_agent.orders.models import API_VERSION, MinerSpec, ShipOrders
 
 FIELD = "X1-AB12-B7"
 MARKET = "X1-AB12-B6"

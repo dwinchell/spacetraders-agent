@@ -1,6 +1,6 @@
 import pytest
 
-from startraders_agent.sched.limiter import RateLimiter, TokenBucket
+from spacetraders_agent.sched.limiter import RateLimiter, TokenBucket
 
 
 def test_bucket_starts_full_and_refills():

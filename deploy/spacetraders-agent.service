@@ -1,0 +1,15 @@
+[Unit]
+Description=spacetraders-agent SpaceTraders bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/spacetraders-agent
+ExecStart=%h/spacetraders-agent/.venv/bin/spacetraders-agent run --orders %h/spacetraders-agent/orders --db %h/.local/state/spacetraders-agent/state.db
+Restart=on-failure
+RestartSec=30
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

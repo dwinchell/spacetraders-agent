@@ -2,10 +2,10 @@ import httpx
 import pytest
 import respx
 
-from startraders_agent.api import endpoints
-from startraders_agent.api.client import HttpTransport
-from startraders_agent.api.errors import TransportError
-from startraders_agent.sched.task import Priority
+from spacetraders_agent.api import endpoints
+from spacetraders_agent.api.client import HttpTransport
+from spacetraders_agent.api.errors import TransportError
+from spacetraders_agent.sched.task import Priority
 
 
 @respx.mock

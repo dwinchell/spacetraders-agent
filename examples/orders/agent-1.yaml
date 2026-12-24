@@ -1,5 +1,5 @@
 # One ShipOrders object per file. Copy to orders/ and edit the symbols.
-apiVersion: fleet.startraders-agent.local/v1alpha1
+apiVersion: fleet.spacetraders-agent.local/v1alpha1
 kind: ShipOrders
 metadata:
   name: agent-1

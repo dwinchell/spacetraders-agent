@@ -1,6 +1,6 @@
 from helpers import DROP, FIELD, MARKET, contract, facts, market, spec
 
-from startraders_agent.behaviors.miner import Phase, VisitState, decide
+from spacetraders_agent.behaviors.miner import Phase, VisitState, decide
 
 
 def d(f, s=None, visit=None, survey=None, c=None, fulfill=True, mode="CRUISE"):

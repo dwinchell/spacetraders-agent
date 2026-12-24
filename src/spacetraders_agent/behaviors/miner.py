@@ -24,8 +24,8 @@ from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Any, Callable
 
-from startraders_agent.api import endpoints
-from startraders_agent.api.errors import (
+from spacetraders_agent.api import endpoints
+from spacetraders_agent.api.errors import (
     RESYNC_CODES,
     ApiError,
     AuthError,
@@ -34,9 +34,9 @@ from startraders_agent.api.errors import (
     SurveyError,
     TransportError,
 )
-from startraders_agent.api.models import Cargo, Contract, Cooldown, Fuel, Market, Nav, Ship
-from startraders_agent.orders.models import MinerSpec, ShipOrders
-from startraders_agent.sched.task import PRIORITY_BY_CLASS, Priority, Task
+from spacetraders_agent.api.models import Cargo, Contract, Cooldown, Fuel, Market, Nav, Ship
+from spacetraders_agent.orders.models import MinerSpec, ShipOrders
+from spacetraders_agent.sched.task import PRIORITY_BY_CLASS, Priority, Task
 
 log = logging.getLogger(__name__)
 

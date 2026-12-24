@@ -16,7 +16,7 @@ from typing import AsyncIterator, Protocol
 import yaml
 from pydantic import ValidationError
 
-from startraders_agent.orders.models import ShipOrders
+from spacetraders_agent.orders.models import ShipOrders
 
 log = logging.getLogger(__name__)
 

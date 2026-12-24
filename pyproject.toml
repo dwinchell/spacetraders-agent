@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "startraders-agent"
+name = "spacetraders-agent"
 version = "0.1.0"
 description = "Automated SpaceTraders player: deterministic ship behaviors, a rate-limited scheduler, and later an AI agent"
 readme = "README.md"
@@ -22,10 +22,10 @@ dev = [
 ]
 
 [project.scripts]
-startraders-agent = "startraders_agent.main:main"
+spacetraders-agent = "spacetraders_agent.main:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/startraders_agent"]
+packages = ["src/spacetraders_agent"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

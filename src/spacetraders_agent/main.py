@@ -1,8 +1,8 @@
 """Command line entry point.
 
-    startraders-agent validate --orders ./orders
-    startraders-agent run --orders ./orders
-    startraders-agent status
+    spacetraders-agent validate --orders ./orders
+    spacetraders-agent run --orders ./orders
+    spacetraders-agent status
 """
 
 from __future__ import annotations
@@ -18,21 +18,21 @@ import stat
 import sys
 from pathlib import Path
 
-from startraders_agent.api import endpoints
-from startraders_agent.api.client import DEFAULT_BASE_URL, HttpTransport
-from startraders_agent.api.errors import AuthError, TransportError
-from startraders_agent.fleet import Fleet
-from startraders_agent.logging_setup import setup_logging
-from startraders_agent.orders.source import FileOrdersSource
-from startraders_agent.sched.scheduler import Scheduler
-from startraders_agent.state.store import Store
-from startraders_agent.surveys import SurveyCache
+from spacetraders_agent.api import endpoints
+from spacetraders_agent.api.client import DEFAULT_BASE_URL, HttpTransport
+from spacetraders_agent.api.errors import AuthError, TransportError
+from spacetraders_agent.fleet import Fleet
+from spacetraders_agent.logging_setup import setup_logging
+from spacetraders_agent.orders.source import FileOrdersSource
+from spacetraders_agent.sched.scheduler import Scheduler
+from spacetraders_agent.state.store import Store
+from spacetraders_agent.surveys import SurveyCache
 
-log = logging.getLogger("startraders_agent")
+log = logging.getLogger("spacetraders_agent")
 
-DEFAULT_TOKEN_FILE = Path("~/.config/startraders-agent/token").expanduser()
-DEFAULT_DB = Path("~/.local/state/startraders-agent/state.db").expanduser()
-TOKEN_ENV = "STARTRADERS_TOKEN"
+DEFAULT_TOKEN_FILE = Path("~/.config/spacetraders-agent/token").expanduser()
+DEFAULT_DB = Path("~/.local/state/spacetraders-agent/state.db").expanduser()
+TOKEN_ENV = "SPACETRADERS_TOKEN"
 
 
 def load_token(token_file: Path) -> str:
@@ -146,7 +146,7 @@ async def run_bot(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="startraders-agent", description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(prog="spacetraders-agent", description=__doc__.splitlines()[0])
     parser.add_argument("--log-level", default="INFO")
     parser.add_argument("--plain-logs", action="store_true", help="human-readable logs instead of JSON lines")
     sub = parser.add_subparsers(dest="command", required=True)

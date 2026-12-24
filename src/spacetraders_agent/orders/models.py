@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from pydantic.alias_generators import to_camel
 
 # Placeholder group: rename before creating the CRD (hard to change afterwards).
-API_GROUP = "fleet.startraders-agent.local"
+API_GROUP = "fleet.spacetraders-agent.local"
 API_VERSION = f"{API_GROUP}/v1alpha1"
 KIND = "ShipOrders"
 

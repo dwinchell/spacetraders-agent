@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from startraders_agent.orders.models import API_VERSION, ShipOrders
-from startraders_agent.orders.source import FileOrdersSource
+from spacetraders_agent.orders.models import API_VERSION, ShipOrders
+from spacetraders_agent.orders.source import FileOrdersSource
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "orders" / "agent-1.yaml"
 
