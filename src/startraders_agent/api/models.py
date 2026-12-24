@@ -1,0 +1,136 @@
+"""Pydantic models for the parts of the API the bot reads.
+
+Shapes follow the bundled OpenAPI spec v2.3.0 (https://spacetraders.io/SpaceTraders.json).
+Unknown fields are ignored so new API fields never break parsing.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict
+from pydantic.alias_generators import to_camel
+
+
+class ApiModel(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="ignore")
+
+
+class RouteWaypoint(ApiModel):
+    symbol: str
+
+
+class NavRoute(ApiModel):
+    destination: RouteWaypoint
+    origin: RouteWaypoint
+    departure_time: datetime
+    arrival: datetime
+
+
+class Nav(ApiModel):
+    system_symbol: str
+    waypoint_symbol: str
+    route: NavRoute
+    status: str  # IN_TRANSIT | IN_ORBIT | DOCKED
+    flight_mode: str
+
+
+class Fuel(ApiModel):
+    current: int
+    capacity: int
+
+
+class CargoItem(ApiModel):
+    symbol: str
+    units: int
+
+
+class Cargo(ApiModel):
+    capacity: int
+    units: int
+    inventory: list[CargoItem] = []
+
+    def units_of(self, symbol: str) -> int:
+        return sum(item.units for item in self.inventory if item.symbol == symbol)
+
+
+class Cooldown(ApiModel):
+    ship_symbol: str
+    total_seconds: int
+    remaining_seconds: int
+    expiration: datetime | None = None
+
+
+class Mount(ApiModel):
+    symbol: str
+
+
+class Ship(ApiModel):
+    symbol: str
+    nav: Nav
+    cargo: Cargo
+    fuel: Fuel
+    cooldown: Cooldown | None = None
+    mounts: list[Mount] = []
+
+
+class MarketTradeGood(ApiModel):
+    symbol: str
+    type: str
+    trade_volume: int
+    supply: str
+    purchase_price: int
+    sell_price: int
+
+
+class Market(ApiModel):
+    symbol: str
+    trade_goods: list[MarketTradeGood] = []
+
+
+class Agent(ApiModel):
+    symbol: str
+    credits: int
+    ship_count: int = 0
+
+
+class ContractDeliverGood(ApiModel):
+    trade_symbol: str
+    destination_symbol: str
+    units_required: int
+    units_fulfilled: int
+
+    @property
+    def units_remaining(self) -> int:
+        return max(0, self.units_required - self.units_fulfilled)
+
+
+class ContractTerms(ApiModel):
+    deadline: datetime
+    deliver: list[ContractDeliverGood] = []
+
+
+class Contract(ApiModel):
+    id: str
+    faction_symbol: str
+    type: str
+    terms: ContractTerms
+    accepted: bool
+    fulfilled: bool
+
+    def remaining_for(self, symbol: str) -> int:
+        return sum(d.units_remaining for d in self.terms.deliver if d.trade_symbol == symbol)
+
+    def destination_for(self, symbol: str) -> str | None:
+        for d in self.terms.deliver:
+            if d.trade_symbol == symbol and d.units_remaining > 0:
+                return d.destination_symbol
+        return None
+
+    @property
+    def deliveries_complete(self) -> bool:
+        return all(d.units_remaining == 0 for d in self.terms.deliver)
+
+    @property
+    def wanted_goods(self) -> set[str]:
+        return {d.trade_symbol for d in self.terms.deliver if d.units_remaining > 0}

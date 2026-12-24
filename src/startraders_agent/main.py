@@ -1,0 +1,183 @@
+"""Command line entry point.
+
+    startraders-agent validate --orders ./orders
+    startraders-agent run --orders ./orders
+    startraders-agent status
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import signal
+import stat
+import sys
+from pathlib import Path
+
+from startraders_agent.api import endpoints
+from startraders_agent.api.client import DEFAULT_BASE_URL, HttpTransport
+from startraders_agent.api.errors import AuthError, TransportError
+from startraders_agent.fleet import Fleet
+from startraders_agent.logging_setup import setup_logging
+from startraders_agent.orders.source import FileOrdersSource
+from startraders_agent.sched.scheduler import Scheduler
+from startraders_agent.state.store import Store
+from startraders_agent.surveys import SurveyCache
+
+log = logging.getLogger("startraders_agent")
+
+DEFAULT_TOKEN_FILE = Path("~/.config/startraders-agent/token").expanduser()
+DEFAULT_DB = Path("~/.local/state/startraders-agent/state.db").expanduser()
+TOKEN_ENV = "STARTRADERS_TOKEN"
+
+
+def load_token(token_file: Path) -> str:
+    token = os.environ.get(TOKEN_ENV, "").strip()
+    if token:
+        return token
+    if not token_file.exists():
+        raise SystemExit(
+            f"No agent token. Put it in {token_file} (chmod 600) or set {TOKEN_ENV}."
+        )
+    mode = token_file.stat().st_mode
+    if mode & (stat.S_IRWXG | stat.S_IRWXO):
+        log.warning("token file %s is readable by other users; run chmod 600 on it", token_file)
+    token = token_file.read_text(encoding="utf-8").strip()
+    if not token:
+        raise SystemExit(f"Token file {token_file} is empty.")
+    return token
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    result = FileOrdersSource(args.orders).load()
+    for name, problem in sorted(result.errors.items()):
+        print(f"INVALID {name}: {problem}")
+    for ship, orders in sorted(result.orders.items()):
+        state = "paused" if orders.spec.paused else orders.spec.behavior
+        print(f"ok      {orders.metadata.name}: {ship} ({state}, generation {orders.spec_hash()})")
+    if not result.orders and not result.errors:
+        print(f"no orders files found in {args.orders}")
+    return 1 if result.errors else 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    store = Store(args.db)
+    print(json.dumps(store.all_status(), indent=2))
+    store.close()
+    return 0
+
+
+async def preflight(scheduler: Scheduler, store: Store) -> None:
+    try:
+        status = await scheduler.submit(endpoints.get_status())
+    except TransportError as exc:
+        raise SystemExit(f"Cannot reach the SpaceTraders API: {exc}") from exc
+    reset_date = str(status.get("resetDate", ""))
+    known = store.get_meta("reset_date")
+    if known and reset_date and known != reset_date:
+        log.warning("server reset detected (last reset was %s, now %s); old ships are gone", known, reset_date)
+    if reset_date:
+        store.set_meta("reset_date", reset_date)
+    next_reset = (status.get("serverResets") or {}).get("next")
+    try:
+        agent = await scheduler.submit(endpoints.get_agent())
+    except AuthError as exc:
+        raise SystemExit(
+            f"The token was refused ({exc.message}). After a server reset, register a new agent and update the token."
+        ) from exc
+    log.info(
+        "agent %s has %s credits and %s ships; next server reset %s",
+        agent.get("symbol"),
+        agent.get("credits"),
+        agent.get("shipCount"),
+        next_reset,
+    )
+
+
+async def log_stats(scheduler: Scheduler, store: Store, interval: float) -> None:
+    while True:
+        await asyncio.sleep(interval)
+        stats = scheduler.stats.as_dict()
+        stats["queue"] = scheduler.queue_depth()
+        stats["in_flight"] = scheduler.in_flight
+        stats["burst_used"] = scheduler.burst_used
+        log.info("scheduler stats", extra={"stats": stats})
+        store.record_event(None, "scheduler_stats", stats)
+
+
+async def run_bot(args: argparse.Namespace) -> int:
+    token = load_token(args.token_file)
+    transport = HttpTransport(token, base_url=args.base_url)
+    store = Store(args.db)
+    scheduler = Scheduler(transport, max_in_flight=args.max_in_flight)
+    fleet = Fleet(FileOrdersSource(args.orders, poll_interval=args.poll_interval), scheduler, store, SurveyCache())
+
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        with contextlib.suppress(NotImplementedError):
+            loop.add_signal_handler(sig, stop.set)
+
+    sched_task = asyncio.create_task(scheduler.run(), name="scheduler")
+    tasks: set[asyncio.Task[object]] = {sched_task}
+    try:
+        await preflight(scheduler, store)
+        tasks.add(asyncio.create_task(fleet.run(), name="fleet"))
+        tasks.add(asyncio.create_task(log_stats(scheduler, store, args.stats_interval), name="stats"))
+        stop_task = asyncio.create_task(stop.wait(), name="stop")
+        done, _ = await asyncio.wait(tasks | {stop_task}, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            if task is not stop_task and task.exception() is not None:
+                raise task.exception()  # type: ignore[misc]
+        log.info("shutting down")
+        return 0
+    finally:
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        await transport.aclose()
+        store.close()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="startraders-agent", description=__doc__.splitlines()[0])
+    parser.add_argument("--log-level", default="INFO")
+    parser.add_argument("--plain-logs", action="store_true", help="human-readable logs instead of JSON lines")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_validate = sub.add_parser("validate", help="check ShipOrders files without calling the API")
+    p_validate.add_argument("--orders", type=Path, default=Path("orders"))
+    p_validate.set_defaults(func=cmd_validate)
+
+    p_status = sub.add_parser("status", help="print each ship's last recorded status")
+    p_status.add_argument("--db", type=Path, default=DEFAULT_DB)
+    p_status.set_defaults(func=cmd_status)
+
+    p_run = sub.add_parser("run", help="run the bot")
+    p_run.add_argument("--orders", type=Path, default=Path("orders"))
+    p_run.add_argument("--db", type=Path, default=DEFAULT_DB)
+    p_run.add_argument("--token-file", type=Path, default=DEFAULT_TOKEN_FILE)
+    p_run.add_argument("--base-url", default=DEFAULT_BASE_URL)
+    p_run.add_argument("--max-in-flight", type=int, default=4)
+    p_run.add_argument("--poll-interval", type=float, default=2.0, help="seconds between orders directory checks")
+    p_run.add_argument("--stats-interval", type=float, default=60.0)
+    p_run.set_defaults(func=None)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    setup_logging(args.log_level, json_lines=not args.plain_logs)
+    if args.command == "run":
+        return asyncio.run(run_bot(args))
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

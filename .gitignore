@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Local runtime data: your own ship orders, state database and token
+/orders/
+/state/
+*.db
+*.db-journal
+token

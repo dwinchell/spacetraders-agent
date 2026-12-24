@@ -1,0 +1,100 @@
+"""Fleet supervisor: keeps one behavior coroutine running per ShipOrders."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from typing import Any, Callable
+
+from startraders_agent.behaviors.miner import Miner
+from startraders_agent.orders.models import ShipOrders
+from startraders_agent.orders.source import OrdersSource, Snapshot
+
+log = logging.getLogger(__name__)
+
+
+class Fleet:
+    def __init__(
+        self,
+        source: OrdersSource,
+        scheduler: Any,
+        store: Any,
+        surveys: Any,
+        *,
+        miner_factory: Callable[..., Any] = Miner,
+        restart_backoff: float = 60.0,
+    ) -> None:
+        self.source = source
+        self.scheduler = scheduler
+        self.store = store
+        self.surveys = surveys
+        self.miner_factory = miner_factory
+        self.restart_backoff = restart_backoff
+        self._running: dict[str, tuple[str, asyncio.Task[None]]] = {}
+
+    @property
+    def running_ships(self) -> dict[str, str]:
+        """Ship symbol -> spec hash of the orders it is running."""
+        return {ship: h for ship, (h, task) in self._running.items() if not task.done()}
+
+    async def run(self) -> None:
+        try:
+            async for snapshot in self.source.watch():
+                await self.reconcile(snapshot)
+        finally:
+            await self.stop_all()
+
+    async def reconcile(self, snapshot: Snapshot) -> None:
+        for ship in list(self._running):
+            if ship not in snapshot:
+                await self._stop(ship, "orders removed")
+                self.store.set_status(ship, phase="Unmanaged", message="no orders for this ship")
+
+        for ship, orders in snapshot.items():
+            spec_hash = orders.spec_hash()
+            current = self._running.get(ship)
+            if orders.spec.paused:
+                if current is not None:
+                    await self._stop(ship, "paused")
+                self.store.set_status(ship, phase="Paused", message="", observed_generation=spec_hash)
+                continue
+            if current is not None and current[0] == spec_hash and not current[1].done():
+                continue
+            if current is not None:
+                # Safe at any point: the new behavior starts with a resync and
+                # works from the ship's real state.
+                await self._stop(ship, "orders changed")
+            self._start(ship, orders, spec_hash)
+
+    def _start(self, ship: str, orders: ShipOrders, spec_hash: str) -> None:
+        log.info("starting %s behavior for %s (generation %s)", orders.spec.behavior, ship, spec_hash)
+        task = asyncio.create_task(self._supervise(orders), name=f"{orders.spec.behavior}-{ship}")
+        self._running[ship] = (spec_hash, task)
+
+    async def _supervise(self, orders: ShipOrders) -> None:
+        ship = orders.spec.ship_symbol
+        while True:
+            try:
+                behavior = self.miner_factory(orders, self.scheduler, self.store, self.surveys)
+                await behavior.run()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - keep other ships running
+                log.exception("behavior for %s crashed; restarting in %.0fs", ship, self.restart_backoff)
+                self.store.set_status(ship, phase="Error", message=f"crashed: {exc}")
+                await asyncio.sleep(self.restart_backoff)
+
+    async def _stop(self, ship: str, reason: str) -> None:
+        entry = self._running.pop(ship, None)
+        if entry is None:
+            return
+        log.info("stopping %s: %s", ship, reason)
+        task = entry[1]
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    async def stop_all(self) -> None:
+        for ship in list(self._running):
+            await self._stop(ship, "shutting down")
