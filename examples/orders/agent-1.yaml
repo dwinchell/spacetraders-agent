@@ -1,4 +1,7 @@
 # One ShipOrders object per file. Copy to orders/ and edit the symbols.
+# survey and mine are independent: set either one, or both.
+# This ship does both: it surveys whenever the shared store runs low, and
+# mines in between with the best stored survey.
 apiVersion: fleet.spacetraders-agent.local/v1alpha1
 kind: ShipOrders
 metadata:
@@ -9,18 +12,19 @@ spec:
   shipSymbol: AGENT-1
   paused: false
   priorityClass: revenue
-  behavior: miner
-  miner:
-    extractWaypoint: X1-AB12-B7
+  flightMode: CRUISE
+  survey:
+    # waypoint defaults to mine.waypoint
+    maxActiveSurveys: 10       # stop surveying while this many usable surveys exist here
+  mine:
+    waypoint: X1-AB12-B7
     sellMarket: X1-AB12-B6
     keep: [IRON_ORE, COPPER_ORE, ALUMINUM_ORE]
     jettisonOthers: true
     unloadAtCargoFraction: 0.9
-    flightMode: CRUISE
     refuelBelowFraction: 0.5
-    survey:
-      mode: auto
-      minWantedFraction: 0.5
+    useSurveys: true           # mine with stored surveys, whichever ship made them
+    minSurveyMatch: 0.5        # share of a survey's deposits that must be kept goods
     # Uncomment to deliver goods for an accepted contract before selling the rest.
     # contract:
     #   contractId: replace-with-contract-id

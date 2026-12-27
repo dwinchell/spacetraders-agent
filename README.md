@@ -8,8 +8,10 @@ This first version has:
 
 - **ShipOrders:** one Kubernetes-style YAML object per ship, one file per ship, loaded from a directory
   and hot-reloaded. The same objects will become a custom resource watched by an operator.
-- **Miner behavior:** mines an asteroid, drops unwanted goods, delivers contract goods to the contract's
-  destination, sells everything else at the orders' sell market whatever the price, refuels, and repeats.
+- **Survey and mine behavior:** a ship can survey an asteroid, mine it, or both. Surveys go into a shared
+  store, so one ship can survey while others mine with the results. A mining ship drops unwanted goods,
+  delivers contract goods to the contract's destination, sells everything else at the orders' sell market
+  whatever the price, refuels, and repeats.
 - **Scheduler:** the only code that calls the API. A delay heap holds tasks until their cooldown or arrival
   time, a priority queue picks the next ready task, and a rate limiter keeps the account at 2 requests per
   second with the 30-request burst held back for urgent work.
@@ -35,6 +37,8 @@ orders/*.yaml --> FileOrdersSource --> Fleet supervisor --> one Miner coroutine 
 
 ## ShipOrders
 
+`survey` and `mine` are independent fields: set either one, or both.
+
 ```yaml
 apiVersion: fleet.spacetraders-agent.local/v1alpha1
 kind: ShipOrders
@@ -44,33 +48,64 @@ spec:
   shipSymbol: AGENT-1
   paused: false
   priorityClass: revenue       # contracts | revenue | scouting
-  behavior: miner
-  miner:
-    extractWaypoint: X1-AB12-B7
+  flightMode: CRUISE
+  survey:                      # optional; needs a surveyor mount
+    waypoint: X1-AB12-B7       # defaults to mine.waypoint; must match it when both are set
+    maxActiveSurveys: 10       # rest while this many usable surveys exist for the waypoint
+  mine:                        # optional; needs a mining laser
+    waypoint: X1-AB12-B7
     sellMarket: X1-AB12-B6     # always used; goods are sold whatever the price
     keep: [IRON_ORE, COPPER_ORE]   # empty list = keep everything
     jettisonOthers: true
     unloadAtCargoFraction: 0.9
-    flightMode: CRUISE
     refuelBelowFraction: 0.5
-    survey:
-      mode: auto               # auto = survey if the ship has a surveyor, off = never
-      minWantedFraction: 0.5
+    useSurveys: true           # mine with the best stored survey, whichever ship made it
+    minSurveyMatch: 0.5        # share of a survey's deposits that must be wanted goods
     contract:                  # optional
       contractId: <contract id>
       fulfillWhenComplete: true
 ```
+
+- **Survey only:** the ship goes to `survey.waypoint` and surveys after each cooldown until the store holds
+  `maxActiveSurveys` usable surveys there, then rests and checks again every minute.
+- **Mine only:** the ship mines with stored surveys for its waypoint when one matches `keep`, and does a
+  plain extract otherwise. It never surveys, even with a surveyor mount.
+- **Both:** the ship surveys whenever the store is below `maxActiveSurveys`, and mines in between.
+
+Surveys live in the `surveys` table of the state database, not in any one ship. Every row records which
+ship made it, how many extractions used it and how many units they yielded, and whether it is still active
+or was retired as expired, exhausted or rejected. `spacetraders-agent surveys` lists them (`--all` includes
+retired ones, `--waypoint` filters).
 
 With a `contract` block, the miner keeps the contract's goods (they are never jettisoned or sold while the
 contract still needs them), delivers them to each good's destination when the hold is full, sells the rest
 at `sellMarket`, and fulfills the contract once every delivery is done. Accepting a contract stays your
 decision: the miner reads the contract and sells everything until it is accepted.
 
+## Logs
+
+Each API call gets one info line when it finishes, ending with the timeout it was given. A call that has not
+started 120 seconds after it was allowed to run is dropped and the ship decides again from fresh facts.
+
+```text
+AGENT-2 survey at X1-AB12-B7: 2 found [MODERATE IRON_ORE 3, QUARTZ_SAND 1 | SMALL COPPER_ORE 2], 6 on hand; cooldown 70s (timeout 120s)
+AGENT-3 extract_survey at X1-AB12-B7: IRON_ORE 9 with survey 4f2a91c0, hold 18/30; cooldown 70s (timeout 190s)
+AGENT-3 navigate to X1-AB12-B6 CRUISE: arrives in 41s, fuel 352/400 (timeout 120s)
+AGENT-3 sell IRON_ORE 27 @ 45 = 1215 cr, profit 1053 (fuel cost 162); credits 176400 (timeout 120s)
+AGENT-3 refuel 2 fuel @ 72 = 144 cr, tank 400/400 (timeout 120s)
+AGENT-3 cycle 4: sold 27 units for 1215 cr, fuel 144 cr, profit 1071 cr
+```
+
+Profit on a sale is the sale price minus a fuel cost: the fuel bought on the ship's previous trip, divided
+by the units it sold on that trip. The first trip after a start shows `profit ?` because there is no
+earlier trip to go by. The cycle line shows the real fuel cost of the trip that just ended.
+
 The `apiVersion` group is a placeholder; change `API_GROUP` in `src/spacetraders_agent/orders/models.py`
 before creating the CRD. Unknown fields are rejected, as a CRD schema would. A file that stops validating is
 logged and the ship keeps its last valid orders.
 
-See [`examples/orders/`](examples/orders/) for a ready-to-edit file.
+See [`examples/orders/`](examples/orders/) for ready-to-edit files: survey and mine, survey only, and
+mine only.
 
 ## Running on Fedora in WSL
 
@@ -93,6 +128,7 @@ $EDITOR orders/agent-1.yaml
 
 .venv/bin/spacetraders-agent --plain-logs run --orders orders
 .venv/bin/spacetraders-agent status          # last recorded phase per ship
+.venv/bin/spacetraders-agent surveys         # stored surveys and what they yielded
 ```
 
 ### As a systemd user service
@@ -124,7 +160,8 @@ next start.
 .venv/bin/pytest
 ```
 
-The scheduler, limiter, queue, orders loader and the miner's decisions are tested without network access.
+The scheduler, limiter, queue, orders loader, survey store and the survey and mine decisions are tested
+without network access.
 
 ## Layout
 
@@ -139,8 +176,8 @@ src/spacetraders_agent/
   sched/scheduler.py   dispatch loop
   orders/models.py     ShipOrders schema (source of truth for the CRD)
   orders/source.py     FileOrdersSource; K8sOrdersSource later
-  behaviors/miner.py   miner decisions and runtime
-  surveys.py           shared survey cache
+  behaviors/miner.py   survey and mine decisions and runtime
+  surveys.py           shared survey store (SQLite)
   state/store.py       SQLite: status, events, metadata
   fleet.py             one behavior per ShipOrders
   main.py              CLI

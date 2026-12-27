@@ -46,6 +46,11 @@ class Store:
         self._db.executescript(SCHEMA)
         self._db.commit()
 
+    @property
+    def connection(self) -> sqlite3.Connection:
+        """Shared with the survey store so everything lives in one database file."""
+        return self._db
+
     def close(self) -> None:
         self._db.close()
 

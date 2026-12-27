@@ -3,6 +3,7 @@
     spacetraders-agent validate --orders ./orders
     spacetraders-agent run --orders ./orders
     spacetraders-agent status
+    spacetraders-agent surveys [--waypoint X1-AB12-B7] [--all]
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from spacetraders_agent.logging_setup import setup_logging
 from spacetraders_agent.orders.source import FileOrdersSource
 from spacetraders_agent.sched.scheduler import Scheduler
 from spacetraders_agent.state.store import Store
-from spacetraders_agent.surveys import SurveyCache
+from spacetraders_agent.surveys import SurveyStore, deposit_counts
 
 log = logging.getLogger("spacetraders_agent")
 
@@ -57,7 +58,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
     for name, problem in sorted(result.errors.items()):
         print(f"INVALID {name}: {problem}")
     for ship, orders in sorted(result.orders.items()):
-        state = "paused" if orders.spec.paused else orders.spec.behavior
+        state = "paused" if orders.spec.paused else orders.spec.roles
         print(f"ok      {orders.metadata.name}: {ship} ({state}, generation {orders.spec_hash()})")
     if not result.orders and not result.errors:
         print(f"no orders files found in {args.orders}")
@@ -67,6 +68,22 @@ def cmd_validate(args: argparse.Namespace) -> int:
 def cmd_status(args: argparse.Namespace) -> int:
     store = Store(args.db)
     print(json.dumps(store.all_status(), indent=2))
+    store.close()
+    return 0
+
+
+def cmd_surveys(args: argparse.Namespace) -> int:
+    store = Store(args.db)
+    surveys = SurveyStore(store.connection)
+    rows = surveys.entries(args.waypoint, include_retired=args.all)
+    if not rows:
+        print("no surveys stored" if args.all else "no usable surveys (use --all to include used-up ones)")
+    for s in rows:
+        deposits = ", ".join(f"{sym} {n}" for sym, n in deposit_counts(s.raw).most_common())
+        print(
+            f"{s.signature[:8]}  {s.waypoint:<12} {s.size:<8} {s.status:<9} expires {s.expiration:%m-%d %H:%M}Z"
+            f"  by {s.surveyed_by or '?':<12} used {s.uses}x for {s.units_mined} units  [{deposits}]"
+        )
     store.close()
     return 0
 
@@ -114,7 +131,8 @@ async def run_bot(args: argparse.Namespace) -> int:
     transport = HttpTransport(token, base_url=args.base_url)
     store = Store(args.db)
     scheduler = Scheduler(transport, max_in_flight=args.max_in_flight)
-    fleet = Fleet(FileOrdersSource(args.orders, poll_interval=args.poll_interval), scheduler, store, SurveyCache())
+    surveys = SurveyStore(store.connection)
+    fleet = Fleet(FileOrdersSource(args.orders, poll_interval=args.poll_interval), scheduler, store, surveys)
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -158,6 +176,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_status = sub.add_parser("status", help="print each ship's last recorded status")
     p_status.add_argument("--db", type=Path, default=DEFAULT_DB)
     p_status.set_defaults(func=cmd_status)
+
+    p_surveys = sub.add_parser("surveys", help="list stored surveys and how much they have yielded")
+    p_surveys.add_argument("--db", type=Path, default=DEFAULT_DB)
+    p_surveys.add_argument("--waypoint", help="only this asteroid")
+    p_surveys.add_argument("--all", action="store_true", help="include expired, exhausted and rejected surveys")
+    p_surveys.set_defaults(func=cmd_surveys)
 
     p_run = sub.add_parser("run", help="run the bot")
     p_run.add_argument("--orders", type=Path, default=Path("orders"))

@@ -1,10 +1,16 @@
-"""Miner behavior.
+"""Survey and mine behavior.
 
-The miner decides its next step from the ship's observed facts (location, nav
+A ShipOrders object can ask a ship to survey, to mine, or both. A survey-only
+ship parks at its asteroid and keeps the shared survey store topped up; a
+mining ship uses the best stored survey for its asteroid, whichever ship made
+it. With both set, the ship surveys whenever the store runs low and mines in
+between.
+
+The behavior decides its next step from the ship's observed facts (location, nav
 status, cargo, fuel, cooldown) rather than a saved "current step", so a
 restart or an orders change is just a resync, like a Kubernetes controller.
 
-Loop: go to the asteroid -> survey (optional) -> extract until the hold
+Mining loop: go to the asteroid -> survey (if ordered) -> extract until the hold
 reaches the unload threshold, dropping unwanted goods as they come in ->
 deliver contract goods (if the orders name a contract) -> sell the rest at the
 orders' sell market (always, whatever the price) -> refuel -> repeat.
@@ -32,16 +38,27 @@ from spacetraders_agent.api.errors import (
     CooldownError,
     ErrorCode,
     SurveyError,
+    TaskExpired,
     TransportError,
 )
 from spacetraders_agent.api.models import Cargo, Contract, Cooldown, Fuel, Market, Nav, Ship
-from spacetraders_agent.orders.models import MinerSpec, ShipOrders
+from spacetraders_agent.orders.models import MineSpec, ShipOrders, ShipOrdersSpec, SurveySpec
 from spacetraders_agent.sched.task import PRIORITY_BY_CLASS, Priority, Task
+from spacetraders_agent.surveys import EXHAUSTED, EXPIRED, REJECTED, describe
 
 log = logging.getLogger(__name__)
 
 NEVER_SELL = frozenset({"FUEL", "ANTIMATTER"})
 TIME_MARGIN = 0.5  # seconds added to server-reported waits so we never act early
+# Each API call gets a deadline: if it has not started this long after it may
+# run, the scheduler drops it and the behavior decides again from fresh facts.
+OP_TIMEOUT = 120.0
+IDLE_SECONDS = 60.0  # how long a survey-only ship rests when the store is full
+SURVEY_ERROR_STATUS = {
+    ErrorCode.SURVEY_EXHAUSTED: EXHAUSTED,
+    ErrorCode.SURVEY_EXPIRED: EXPIRED,
+    ErrorCode.SURVEY_VERIFICATION: REJECTED,
+}
 
 
 class Phase(StrEnum):
@@ -55,6 +72,7 @@ class Phase(StrEnum):
     GO_TO_MARKET = "GoingToMarket"
     SELL = "Selling"
     REFUEL = "Refueling"
+    IDLE = "Idle"
     ERROR = "Error"
 
 
@@ -189,15 +207,15 @@ def mined_units(facts: ShipFacts) -> int:
     return sum(i.units for i in facts.cargo.inventory if i.symbol not in NEVER_SELL)
 
 
-def unload_threshold(facts: ShipFacts, spec: MinerSpec) -> int:
+def unload_threshold(facts: ShipFacts, spec: MineSpec) -> int:
     return max(1, math.ceil(facts.cargo.capacity * spec.unload_at_cargo_fraction))
 
 
-def needs_fuel(facts: ShipFacts, spec: MinerSpec) -> bool:
+def needs_fuel(facts: ShipFacts, spec: MineSpec) -> bool:
     return facts.fuel.capacity > 0 and facts.fuel.current < facts.fuel.capacity * spec.refuel_below_fraction
 
 
-def wanted_goods(spec: MinerSpec, contract: Contract | None) -> set[str]:
+def wanted_goods(spec: MineSpec, contract: Contract | None) -> set[str]:
     wanted = set(spec.keep)
     if contract is not None:
         wanted |= contract.wanted_goods
@@ -228,7 +246,7 @@ def _delivery_step(facts: ShipFacts, contract: Contract | None) -> Step | None:
     return None
 
 
-def _market_step(facts: ShipFacts, spec: MinerSpec, visit: VisitState, contract: Contract | None) -> Step | None:
+def _market_step(facts: ShipFacts, spec: MineSpec, visit: VisitState, contract: Contract | None) -> Step | None:
     """Sell everything the market buys (whatever the price), refuel, drop the rest."""
     sellable = []
     for item in facts.cargo.inventory:
@@ -267,10 +285,16 @@ def _market_step(facts: ShipFacts, spec: MinerSpec, visit: VisitState, contract:
     return None
 
 
+def _wants_survey(surveying: SurveySpec | None, active_surveys: int) -> bool:
+    return surveying is not None and active_surveys < surveying.max_active_surveys
+
+
 def _field_step(
     facts: ShipFacts,
-    spec: MinerSpec,
+    spec: MineSpec,
+    surveying: SurveySpec | None,
     survey: dict[str, Any] | None,
+    active_surveys: int,
     contract: Contract | None,
     flight_mode: str,
 ) -> Step:
@@ -292,12 +316,27 @@ def _field_step(
     wait_until = facts.cooldown_ready_at
     if survey is not None:
         return Step("extract_survey", Phase.EXTRACT, {"survey": survey}, not_before=wait_until)
-    if spec.survey.mode == "auto" and facts.has_surveyor:
+    if _wants_survey(surveying, active_surveys):
         return Step("survey", Phase.SURVEY, not_before=wait_until)
     return Step("extract", Phase.EXTRACT, not_before=wait_until)
 
 
-def _unload_route(facts: ShipFacts, spec: MinerSpec, contract: Contract | None, flight_mode: str) -> Step:
+def _survey_only_step(facts: ShipFacts, surveying: SurveySpec, active_surveys: int, flight_mode: str) -> Step:
+    assert surveying.waypoint is not None
+    if facts.waypoint != surveying.waypoint:
+        return go_to(facts, surveying.waypoint, Phase.GO_TO_ASTEROID, flight_mode)
+    if facts.docked:
+        return Step("orbit", Phase.SURVEY)
+    if not _wants_survey(surveying, active_surveys):
+        return Step(
+            "idle",
+            Phase.IDLE,
+            reason=f"{active_surveys} usable surveys on hand (max {surveying.max_active_surveys})",
+        )
+    return Step("survey", Phase.SURVEY, not_before=facts.cooldown_ready_at)
+
+
+def _unload_route(facts: ShipFacts, spec: MineSpec, contract: Contract | None, flight_mode: str) -> Step:
     """Full hold: deliver contract goods first, then sell the rest."""
     if contract is not None:
         for item in facts.cargo.inventory:
@@ -309,21 +348,34 @@ def _unload_route(facts: ShipFacts, spec: MinerSpec, contract: Contract | None, 
 
 def decide(
     facts: ShipFacts,
-    spec: MinerSpec,
+    orders: ShipOrdersSpec,
     visit: VisitState,
     survey: dict[str, Any] | None,
+    active_surveys: int,
     contract: Contract | None,
-    fulfill_when_complete: bool,
     flight_mode: str,
 ) -> Step:
-    """Pick the next step from what we know. No I/O."""
-    if not facts.has_mining_laser:
-        return Step("halt", Phase.ERROR, reason="ship has no mining laser mount")
+    """Pick the next step from what we know. No I/O.
+
+    ``survey`` is the stored survey to mine with (None for a plain extract),
+    and ``active_surveys`` is how many usable surveys the store holds for the
+    asteroid.
+    """
+    spec, surveying = orders.mine, orders.survey
+    if spec is not None and not facts.has_mining_laser:
+        return Step("halt", Phase.ERROR, reason="orders say mine but the ship has no mining laser mount")
+    if surveying is not None and not facts.has_surveyor:
+        return Step("halt", Phase.ERROR, reason="orders say survey but the ship has no surveyor mount")
     if facts.nav_status == "IN_TRANSIT":
-        phase = Phase.GO_TO_ASTEROID if facts.destination == spec.extract_waypoint else Phase.GO_TO_MARKET
+        phase = Phase.GO_TO_ASTEROID if facts.destination == orders.work_waypoint else Phase.GO_TO_MARKET
         return Step("wait", phase, not_before=facts.arrival_at)
 
+    if spec is None:
+        assert surveying is not None
+        return _survey_only_step(facts, surveying, active_surveys, flight_mode)
+
     contract = active_contract(contract)
+    fulfill_when_complete = spec.contract.fulfill_when_complete if spec.contract else False
     if contract is not None and contract.deliveries_complete and fulfill_when_complete:
         return Step("fulfill", Phase.DELIVER, {"contract_id": contract.id})
 
@@ -332,23 +384,26 @@ def decide(
         return step
 
     at_market = facts.waypoint == spec.sell_market
-    at_field = facts.waypoint == spec.extract_waypoint
+    at_field = facts.waypoint == spec.waypoint
+
+    def field() -> Step:
+        return _field_step(facts, spec, surveying, survey, active_surveys, contract, flight_mode)
 
     if at_market:
         step = _market_step(facts, spec, visit, contract)
         if step is not None:
             return step
         if at_field:
-            return _field_step(facts, spec, survey, contract, flight_mode)
-        return go_to(facts, spec.extract_waypoint, Phase.GO_TO_ASTEROID, flight_mode)
+            return field()
+        return go_to(facts, spec.waypoint, Phase.GO_TO_ASTEROID, flight_mode)
 
     if at_field:
-        return _field_step(facts, spec, survey, contract, flight_mode)
+        return field()
 
     # Somewhere else: after a delivery, a restart, or new orders.
     if mined_units(facts) >= unload_threshold(facts, spec):
         return _unload_route(facts, spec, contract, flight_mode)
-    return go_to(facts, spec.extract_waypoint, Phase.GO_TO_ASTEROID, flight_mode)
+    return go_to(facts, spec.waypoint, Phase.GO_TO_ASTEROID, flight_mode)
 
 
 # --------------------------------------------------------------------------
@@ -361,6 +416,8 @@ def _utcnow() -> datetime:
 
 
 class Miner:
+    """Runs one ship's ``survey`` and/or ``mine`` orders."""
+
     def __init__(
         self,
         orders: ShipOrders,
@@ -371,10 +428,12 @@ class Miner:
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], datetime] = _utcnow,
         error_backoff: float = 60.0,
+        idle_seconds: float = IDLE_SECONDS,
     ) -> None:
-        assert orders.spec.miner is not None
         self.orders = orders
-        self.spec: MinerSpec = orders.spec.miner
+        self.spec: ShipOrdersSpec = orders.spec
+        self.mine: MineSpec | None = orders.spec.mine
+        self.surveying: SurveySpec | None = orders.spec.survey
         self.symbol = orders.spec.ship_symbol
         self.priority: Priority = PRIORITY_BY_CLASS[orders.spec.priority_class]
         self.generation = orders.spec_hash()
@@ -384,6 +443,7 @@ class Miner:
         self.clock = clock
         self.wall_clock = wall_clock
         self.error_backoff = error_backoff
+        self.idle_seconds = idle_seconds
 
         self.facts: ShipFacts | None = None
         self.visit = VisitState()
@@ -391,7 +451,12 @@ class Miner:
         self.flight_mode_override: str | None = None
         self.phase: Phase | None = None
         self.message = ""
+        # Takings for the current trip, and the fuel cost per unit sold on
+        # the last trip, which stands in for the cost of the goods we sell.
         self.cycle_credits = 0
+        self.cycle_units_sold = 0
+        self.cycle_fuel_cost = 0
+        self.cost_per_unit: float | None = None
         status = store.get_status(self.symbol) or {}
         self.cycles = int(status.get("cycles_completed", 0))
 
@@ -410,8 +475,8 @@ class Miner:
             self.spec,
             self.visit,
             self._pick_survey(),
+            self._active_surveys(),
             self.contract,
-            self.spec.contract.fulfill_when_complete if self.spec.contract else False,
             self.flight_mode_override or self.spec.flight_mode,
         )
         self._set_phase(step.phase, step.reason)
@@ -423,6 +488,9 @@ class Miner:
             return step
         if step.action == "wait":
             await asyncio.sleep(max(0.0, step.not_before - self.clock()))
+            return step
+        if step.action == "idle":
+            await asyncio.sleep(self.idle_seconds)
             return step
 
         try:
@@ -437,7 +505,7 @@ class Miner:
         self._set_phase(Phase.RESYNC)
         while True:
             try:
-                data = await self.scheduler.submit(endpoints.get_ship(self.symbol, self.priority))
+                data = await self.scheduler.submit(self._with_timeout(endpoints.get_ship(self.symbol, self.priority)))
                 break
             except asyncio.CancelledError:
                 raise
@@ -449,12 +517,12 @@ class Miner:
         await self._refresh_contract()
 
     async def _refresh_contract(self) -> None:
-        if self.spec.contract is None:
+        if self.mine is None or self.mine.contract is None:
             self.contract = None
             return
         try:
             data = await self.scheduler.submit(
-                endpoints.get_contract(self.symbol, self.spec.contract.contract_id, self.priority)
+                self._with_timeout(endpoints.get_contract(self.symbol, self.mine.contract.contract_id, self.priority))
             )
         except ApiError as exc:
             self.contract = None
@@ -469,12 +537,19 @@ class Miner:
     # -- steps ---------------------------------------------------------------
 
     def _pick_survey(self) -> dict[str, Any] | None:
-        if self.spec.survey.mode == "off":
+        if self.mine is None or not self.mine.use_surveys:
             return None
-        wanted = wanted_goods(self.spec, active_contract(self.contract))
-        return self.surveys.best(
-            self.spec.extract_waypoint, wanted, self.spec.survey.min_wanted_fraction, self.wall_clock()
-        )
+        wanted = wanted_goods(self.mine, active_contract(self.contract))
+        return self.surveys.best(self.mine.waypoint, wanted, self.mine.min_survey_match, self.wall_clock())
+
+    def _active_surveys(self) -> int:
+        if self.surveying is None or self.surveying.waypoint is None:
+            return 0
+        return self.surveys.active_count(self.surveying.waypoint, self.wall_clock())
+
+    def _with_timeout(self, task: Task) -> Task:
+        task.expires = max(self.clock(), task.not_before) + OP_TIMEOUT
+        return task
 
     def _task_for(self, step: Step) -> Task:
         s, p, a = self.symbol, self.priority, step.args
@@ -510,51 +585,144 @@ class Miner:
 
     async def _perform(self, step: Step) -> None:
         assert self.facts is not None
-        data = await self.scheduler.submit(self._task_for(step))
-        self.facts.apply(data, self.clock(), self.wall_clock())
+        task = self._with_timeout(self._task_for(step))
+        timeout = task.expires - self.clock() if task.expires is not None else 0.0
+        data = await self.scheduler.submit(task)
+        now = self.clock()
+        self.facts.apply(data, now, self.wall_clock())
         data = data if isinstance(data, dict) else {}
         action = step.action
+        facts = self.facts
+        cooldown = f"cooldown {_secs(facts.cooldown_ready_at - now)}"
+        detail = ""
 
         if action == "survey":
-            self.surveys.add(data.get("surveys", []))
-            self.store.record_event(self.symbol, "survey", {"count": len(data.get("surveys", []))})
+            found = data.get("surveys", [])
+            self.surveys.add(found, surveyed_by=self.symbol)
+            on_hand = self.surveys.active_count(facts.waypoint, self.wall_clock())
+            detail = (
+                f"at {facts.waypoint}: {len(found)} found [{' | '.join(describe(raw) for raw in found)}], "
+                f"{on_hand} on hand; {cooldown}"
+            )
+            self.store.record_event(
+                self.symbol,
+                "survey",
+                {
+                    "waypoint": facts.waypoint,
+                    "surveys": [
+                        {"signature": raw["signature"], "size": raw.get("size"), "deposits": describe(raw)}
+                        for raw in found
+                    ],
+                },
+            )
         elif action in ("extract", "extract_survey"):
             yld = (data.get("extraction") or {}).get("yield") or {}
-            self.store.record_event(self.symbol, "extract", {"symbol": yld.get("symbol"), "units": yld.get("units")})
+            symbol, units = yld.get("symbol"), int(yld.get("units", 0))
+            signature = step.args["survey"]["signature"] if action == "extract_survey" else None
+            if signature:
+                self.surveys.record_use(signature, units, self.symbol)
+            via = f" with survey {signature[:8]}" if signature else ""
+            detail = (
+                f"at {facts.waypoint}: {symbol} {units}{via}, hold {facts.cargo.units}/{facts.cargo.capacity}; "
+                f"{cooldown}"
+            )
+            self.store.record_event(self.symbol, "extract", {"symbol": symbol, "units": units, "survey": signature})
         elif action == "sell":
             tx = data.get("transaction") or {}
-            self.cycle_credits += int(tx.get("totalPrice", 0))
-            self.store.record_event(self.symbol, "sell", tx)
+            units, total = int(tx.get("units", 0)), int(tx.get("totalPrice", 0))
+            cost = round(units * self.cost_per_unit) if self.cost_per_unit is not None else None
+            self.cycle_credits += total
+            self.cycle_units_sold += units
+            profit = f"profit {total - cost} (fuel cost {cost})" if cost is not None else "profit ? (no fuel cost yet)"
+            credits = (data.get("agent") or {}).get("credits")
+            detail = (
+                f"{tx.get('tradeSymbol')} {units} @ {tx.get('pricePerUnit')} = {total} cr, {profit}"
+                + (f"; credits {credits}" if credits is not None else "")
+            )
+            self.store.record_event(
+                self.symbol, "sell", {**tx, "cost": cost, "profit": None if cost is None else total - cost}
+            )
         elif action == "get_market":
             self.visit.market = Market.model_validate(data)
+            detail = f"at {facts.waypoint}: {len(self.visit.market.trade_goods)} goods listed"
         elif action == "deliver":
             if isinstance(data.get("contract"), dict):
                 self.contract = Contract.model_validate(data["contract"])
+            symbol = step.args["symbol"]
+            progress = ""
+            if self.contract is not None:
+                for term in self.contract.terms.deliver:
+                    if term.trade_symbol == symbol:
+                        progress = f": {term.units_fulfilled}/{term.units_required}"
+            detail = f"{symbol} {step.args['units']} for contract {step.args['contract_id']}{progress}"
             self.store.record_event(self.symbol, "deliver", step.args)
         elif action == "fulfill":
             if isinstance(data.get("contract"), dict):
                 self.contract = Contract.model_validate(data["contract"])
             self.message = "contract fulfilled; update the orders to drop or replace it"
+            detail = f"contract {step.args['contract_id']}"
             self.store.record_event(self.symbol, "fulfill", {"contract_id": step.args["contract_id"]})
         elif action == "refuel":
             self.flight_mode_override = None
-            self.store.record_event(self.symbol, "refuel", data.get("transaction") or {})
+            tx = data.get("transaction") or {}
+            self.cycle_fuel_cost += int(tx.get("totalPrice", 0))
+            detail = (
+                f"{tx.get('units')} fuel @ {tx.get('pricePerUnit')} = {tx.get('totalPrice')} cr, "
+                f"tank {facts.fuel.current}/{facts.fuel.capacity}"
+            )
+            self.store.record_event(self.symbol, "refuel", tx)
         elif action == "jettison":
+            detail = f"{step.args['symbol']} {step.args['units']}"
             self.store.record_event(self.symbol, "jettison", step.args)
         elif action == "navigate":
             self.visit = VisitState()
-            if step.args["waypoint"] == self.spec.extract_waypoint and self.cycle_credits:
-                self.cycles += 1
-                self.store.set_status(
-                    self.symbol, cycles_completed=self.cycles, last_cycle_credits=self.cycle_credits
-                )
-                self.store.record_event(self.symbol, "cycle", {"credits": self.cycle_credits})
-                self.cycle_credits = 0
+            detail = (
+                f"to {step.args['waypoint']} {facts.flight_mode}: arrives in {_secs(facts.arrival_at - now)}, "
+                f"fuel {facts.fuel.current}/{facts.fuel.capacity}"
+            )
+            if self.mine is not None and step.args["waypoint"] == self.mine.waypoint and self.cycle_credits:
+                self._finish_cycle()
+        elif action in ("orbit", "dock"):
+            detail = f"at {facts.waypoint}"
+        elif action == "set_flight_mode":
+            detail = step.args["mode"]
+
+        log.info("%s %s %s (timeout %s)", self.symbol, action, detail, _secs(timeout), extra={"ship": self.symbol})
+
+    def _finish_cycle(self) -> None:
+        self.cycles += 1
+        profit = self.cycle_credits - self.cycle_fuel_cost
+        log.info(
+            "%s cycle %d: sold %d units for %d cr, fuel %d cr, profit %d cr",
+            self.symbol,
+            self.cycles,
+            self.cycle_units_sold,
+            self.cycle_credits,
+            self.cycle_fuel_cost,
+            profit,
+            extra={"ship": self.symbol},
+        )
+        self.store.set_status(self.symbol, cycles_completed=self.cycles, last_cycle_credits=self.cycle_credits)
+        self.store.record_event(
+            self.symbol,
+            "cycle",
+            {
+                "credits": self.cycle_credits,
+                "units_sold": self.cycle_units_sold,
+                "fuel_cost": self.cycle_fuel_cost,
+                "profit": profit,
+            },
+        )
+        if self.cycle_units_sold:
+            self.cost_per_unit = self.cycle_fuel_cost / self.cycle_units_sold
+        self.cycle_credits = self.cycle_units_sold = self.cycle_fuel_cost = 0
 
     async def _handle_error(self, step: Step, exc: Exception) -> None:
         assert self.facts is not None
         code = getattr(exc, "code", None)
-        if isinstance(exc, CooldownError):
+        if isinstance(exc, TaskExpired):
+            log.warning("%s %s timed out before it could run; deciding again", self.symbol, step.action)
+        elif isinstance(exc, CooldownError):
             remaining = exc.remaining_seconds
             if remaining is None:
                 await self.resync()
@@ -563,7 +731,9 @@ class Miner:
         elif isinstance(exc, SurveyError):
             survey = step.args.get("survey")
             if survey:
-                self.surveys.discard(survey.get("signature", ""))
+                status = SURVEY_ERROR_STATUS.get(code, REJECTED)  # type: ignore[call-overload]
+                self.surveys.retire(survey.get("signature", ""), status)
+                log.info("%s survey %s is %s", self.symbol, survey.get("signature", "")[:8], status)
         elif isinstance(exc, AuthError):
             self._set_phase(Phase.ERROR, f"authentication failed ({exc.message}); check the token or a server reset")
             await asyncio.sleep(self.error_backoff * 5)
@@ -603,3 +773,7 @@ class Miner:
         self._last_message = message
         log.info("%s -> %s %s", self.symbol, phase.value, message, extra={"ship": self.symbol})
         self.store.set_status(self.symbol, phase=phase.value, message=message, observed_generation=self.generation)
+
+
+def _secs(value: float) -> str:
+    return f"{max(0.0, value):.0f}s"

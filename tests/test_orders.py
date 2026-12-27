@@ -18,8 +18,8 @@ VALID = textwrap.dedent(
       name: agent-2
     spec:
       shipSymbol: AGENT-2
-      miner:
-        extractWaypoint: X1-AB12-B7
+      mine:
+        waypoint: X1-AB12-B7
         sellMarket: X1-AB12-B6
     """
 )
@@ -31,24 +31,54 @@ def write(dir_: Path, name: str, text: str) -> Path:
     return path
 
 
-def test_example_file_is_valid():
+def test_example_files_are_valid():
     result = FileOrdersSource(EXAMPLE.parent).load()
     assert result.errors == {}
-    assert "AGENT-1" in result.orders
+    assert result.orders["AGENT-1"].spec.roles == "survey+mine"
+    assert result.orders["AGENT-2"].spec.roles == "survey"
+    assert result.orders["AGENT-3"].spec.roles == "mine"
+
+
+def spec_of(body):
+    return ShipOrders.model_validate(
+        {"apiVersion": API_VERSION, "kind": "ShipOrders", "metadata": {"name": "x"}, "spec": {"shipSymbol": "X", **body}}
+    ).spec
+
+
+def test_survey_only_needs_a_waypoint():
+    with pytest.raises(ValidationError, match="survey.waypoint is required"):
+        spec_of({"survey": {}})
+    assert spec_of({"survey": {"waypoint": "A-B-C"}}).roles == "survey"
+
+
+def test_survey_waypoint_defaults_to_mine_waypoint():
+    s = spec_of({"survey": {}, "mine": {"waypoint": "A-B-C", "sellMarket": "A-B-D"}})
+    assert s.survey.waypoint == "A-B-C"
+    assert s.survey.max_active_surveys == 10
+
+
+def test_survey_and_mine_waypoints_must_match():
+    with pytest.raises(ValidationError, match="must match"):
+        spec_of({"survey": {"waypoint": "A-B-X"}, "mine": {"waypoint": "A-B-C", "sellMarket": "A-B-D"}})
+
+
+def test_orders_need_survey_or_mine():
+    with pytest.raises(ValidationError, match="spec.survey, spec.mine or both"):
+        spec_of({})
 
 
 def test_defaults_are_filled(tmp_path):
     write(tmp_path, "a.yaml", VALID)
     orders = FileOrdersSource(tmp_path).load().orders["AGENT-2"]
     assert orders.spec.priority_class == "revenue"
-    assert orders.spec.miner.unload_at_cargo_fraction == 0.9
-    assert orders.spec.miner.contract is None
+    assert orders.spec.mine.unload_at_cargo_fraction == 0.9
+    assert orders.spec.mine.contract is None
 
 
 def test_contract_block(tmp_path):
     text = VALID + "    contract:\n      contractId: c-123\n"
     write(tmp_path, "a.yaml", text)
-    miner = FileOrdersSource(tmp_path).load().orders["AGENT-2"].spec.miner
+    miner = FileOrdersSource(tmp_path).load().orders["AGENT-2"].spec.mine
     assert miner.contract.contract_id == "c-123"
     assert miner.contract.fulfill_when_complete is True
 
@@ -65,7 +95,7 @@ def test_wrong_api_version_is_rejected():
         "apiVersion": "v1",
         "kind": "ShipOrders",
         "metadata": {"name": "x"},
-        "spec": {"shipSymbol": "X", "miner": {"extractWaypoint": "A-B-C", "sellMarket": "A-B-D"}},
+        "spec": {"shipSymbol": "X", "mine": {"waypoint": "A-B-C", "sellMarket": "A-B-D"}},
     }
     with pytest.raises(ValidationError):
         ShipOrders.model_validate(data)
@@ -101,7 +131,7 @@ def test_spec_hash_changes_with_spec_only(tmp_path):
             "apiVersion": API_VERSION,
             "kind": "ShipOrders",
             "metadata": {"name": "x", "labels": {"a": "1"}},
-            "spec": {"shipSymbol": "X", "miner": {"extractWaypoint": "A-B-C", "sellMarket": "A-B-D"}},
+            "spec": {"shipSymbol": "X", "mine": {"waypoint": "A-B-C", "sellMarket": "A-B-D"}},
         }
     )
     b = a.model_copy(update={"metadata": a.metadata.model_copy(update={"labels": {"a": "2"}})})
