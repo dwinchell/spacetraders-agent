@@ -111,6 +111,45 @@ def test_purchase_size_is_capped_by_room_lots_and_credits():
     assert d(at(STOP_A), here=SELLS_IRON, b=BUYS_IRON, credits=130).args["units"] == 3
 
 
+def test_spending_cap_counts_the_goods_in_the_hold():
+    capped = trade_spec(max_spend=1000)
+    assert d(at(STOP_A), trade=capped, here=SELLS_IRON, b=BUYS_IRON).args["units"] == 20  # 800 of 1000
+    f, costs = at(STOP_A, cargo={"GOLD": 8}), {"GOLD": Cost(100, STOP_C)}
+    assert d(f, trade=capped, here=SELLS_IRON, b=BUYS_IRON, costs=costs).args["units"] == 5  # 200 left
+    assert d(f, trade=capped, here=SELLS_IRON, b=BUYS_IRON, costs=costs, credits=90).args["units"] == 2
+    assert d(f, trade=capped, here=SELLS_IRON, b=BUYS_IRON).args["units"] == 20  # GOLD we did not pay for
+
+
+def test_at_the_cap_it_flies_on_and_sells():
+    capped, costs = trade_spec(max_spend=400), {"IRON": Cost(40, STOP_A)}
+    f = at(STOP_A, "IN_ORBIT", cargo={"IRON": 10})
+    step = d(f, trade=capped, here=SELLS_IRON, b=BUYS_IRON, costs=costs)
+    assert (step.action, step.args) == ("navigate", {"waypoint": STOP_B})
+    step = d(at(STOP_B, cargo={"IRON": 10}), trade=capped, here=BUYS_IRON, a=SELLS_IRON, costs=costs)
+    assert (step.action, step.args) == ("sell", {"symbol": "IRON", "units": 10})
+
+
+def test_over_the_cap_it_buys_nothing():
+    f, costs = at(STOP_A, "IN_ORBIT", cargo={"IRON": 10}), {"IRON": Cost(45, STOP_A)}
+    assert d(f, trade=trade_spec(max_spend=400), here=SELLS_IRON, b=BUYS_IRON, costs=costs).action == "navigate"
+
+
+def test_buys_something_cheaper_when_the_best_good_is_over_the_cap():
+    here = {**SELLS_IRON, "GOLD": ("EXPORT", 900, 890)}
+    there = {**BUYS_IRON, "GOLD": ("IMPORT", 1500, 1400)}
+    assert d(at(STOP_A), trade=trade_spec(max_spend=500), here=here, b=there).args["symbol"] == "IRON"
+
+
+def test_at_the_cap_it_rests_instead_of_flying_for_prices_it_cannot_use():
+    f, costs = at(STOP_B, "IN_ORBIT", cargo={"IRON": 10}), {"IRON": Cost(40, STOP_C)}
+    trade = trade_spec(max_spend=400)
+    here = {"IRON": ("IMPORT", 50, 30), "GOLD": ("EXPORT", 10, 9)}
+    known = dict(here=here, a={"GOLD": ("IMPORT", 50, 48)}, costs=costs, ages={"a": 31 * MINUTE})
+    step = d(f, trade=trade, **known)
+    assert step.action == "idle"
+    assert "400 of maxSpend 400 is tied up in the hold" in step.reason
+
+
 def test_reads_the_market_again_before_buying_more_of_the_same_good():
     visit = TradeVisit(traded={"IRON"})
     step = d(at(STOP_A, cargo={"IRON": 20}), here=SELLS_IRON, b=BUYS_IRON, costs={"IRON": Cost(40, STOP_A)}, visit=visit)

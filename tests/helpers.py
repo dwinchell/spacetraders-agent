@@ -63,7 +63,7 @@ def siphon_spec(**overrides):
 
 
 def trade_spec(**overrides):
-    return TradeSpec(**{"route": [STOP_A, STOP_B], **overrides})
+    return TradeSpec(**{"route": [STOP_A, STOP_B], "max_spend": 1_000_000, **overrides})
 
 
 def ship_spec(mine=None, survey=None, **overrides):

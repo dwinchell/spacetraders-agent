@@ -104,6 +104,10 @@ class TradeSpec(Strict):
     route: list[str] = Field(min_length=2)
     # Goods to buy; empty = whatever a stop exports and the next one imports.
     goods: list[str] = []
+    # The most credits this ship may have tied up in the goods in its hold, at
+    # what it paid for them. Selling them frees the credits again. Required, so
+    # that no merchant can spend the whole balance by accident.
+    max_spend: int = Field(ge=1)
 
     # A purchase must satisfy all three, judged by the next stop's known price.
     min_margin: Margin = 1  # expected sell price minus buy price, before fuel

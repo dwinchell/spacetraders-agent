@@ -99,7 +99,7 @@ def test_survey_settings_are_rejected_for_siphon():
         spec_of({"siphon": {**SIPHON, "useSurveys": True}})
 
 
-TRADE = {"route": ["A-B-C", "A-B-D"]}
+TRADE = {"route": ["A-B-C", "A-B-D"], "maxSpend": 5000}
 
 
 def test_trade_orders_and_their_defaults():
@@ -110,6 +110,11 @@ def test_trade_orders_and_their_defaults():
     assert (s.trade.goods, s.trade.min_margin, s.trade.max_buy_price, s.trade.min_sell_price) == ([], 1, None, None)
     assert (s.trade.max_price_age_minutes, s.trade.max_lots_per_good, s.trade.sell_at_loss) == (30, 2, False)
     assert s.trade.next_stop("A-B-D") == "A-B-C"
+
+
+def test_trade_needs_a_spending_cap():
+    with pytest.raises(ValidationError, match="maxSpend"):
+        spec_of({"trade": {"route": TRADE["route"]}})
 
 
 def test_trade_good_limits_fall_back_to_the_general_ones():
@@ -127,6 +132,7 @@ def test_trade_good_limits_fall_back_to_the_general_ones():
         ({"minMargin": "15"}, "percentage"),
         ({"minMargin": -1}, "negative"),
         ({"maxBuyPrice": 0}, "maxBuyPrice"),
+        ({"maxSpend": 0}, "maxSpend"),
         ({"maxPriceAgeMinutes": 0}, "maxPriceAgeMinutes"),
         ({"goods": ["IRON"], "goodLimits": {"GOLD": {"minMargin": 1}}}, "GOLD"),
         ({"goodLimits": {"GOLD": {"margin": 1}}}, "margin"),

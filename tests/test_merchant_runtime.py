@@ -150,7 +150,7 @@ def merchant(game, store=None, **trade):
             "apiVersion": API_VERSION,
             "kind": "ShipOrders",
             "metadata": {"name": "ship-1"},
-            "spec": {"shipSymbol": "SHIP-1", "trade": {"route": [STOP_A, STOP_B], **trade}},
+            "spec": {"shipSymbol": "SHIP-1", "trade": {"route": [STOP_A, STOP_B], "maxSpend": 1_000_000, **trade}},
         }
     )
     store = store or Store(":memory:")
@@ -195,7 +195,7 @@ async def test_first_lap_collects_prices_then_it_trades_both_ways(caplog):
     assert game.credits > 100_000
     text = caplog.text
     assert "from here: no prices, none of our ships is there" in text
-    assert f"buy GOLD 20 @ 50 = 1000 cr, expect 100 at {STOP_A} (margin 50); credits 99000 (timeout 120s)" in text
+    assert f"buy GOLD 20 @ 50 = 1000 cr, expect 100 at {STOP_A} (margin 50); spent 1000 of 1000000, credits 99000 (timeout 120s)" in text
     assert "sell GOLD 20 @ 100 = 2000 cr, profit 980 (paid 1020)" in text  # 20 @ 50 and 20 @ 52
     assert "SHIP-1 lap 1: sold" in text
 
@@ -289,6 +289,50 @@ async def test_spends_only_the_credits_we_have():
     ship = merchant(game)
     await fly(ship, game, lambda: "navigate" in game.ops)
     assert game.log == [("buy", STOP_A, "IRON", 2, 40)]
+
+
+def most_tied_up(game):
+    """The highest cost of goods in the hold at any moment, from the game's own trade log."""
+    held, most = {}, 0
+    for op, _, symbol, units, price in game.log:
+        count, cost = held.get(symbol, (0, 0))
+        if op == "buy":
+            held[symbol] = (count + units, cost + units * price)
+        else:
+            held[symbol] = (count - units, cost * (count - units) / count)
+        most = max(most, sum(cost for _, cost in held.values()))
+    return most
+
+
+@pytest.mark.parametrize("cap", [500, 1000, 1700])
+async def test_never_ties_up_more_than_the_cap_and_keeps_trading(cap):
+    game = Game(two_way())
+    ship = merchant(game, maxSpend=cap)
+    await fly(ship, game, lambda: ship.cycles == 3)
+    assert 0.8 * cap < most_tied_up(game) <= cap
+    bought = sum(units * price for op, *_, units, price in game.log if op == "buy")
+    assert bought > cap  # sales free the credits, so it keeps buying lap after lap
+    assert game.credits > 100_000
+
+
+async def test_cap_counts_what_is_in_the_hold_after_a_restart():
+    store = Store(":memory:")
+    game = Game(two_way())
+    game.watched.add(STOP_B)
+    ship = merchant(game, store, maxSpend=600)
+    await fly(ship, game, lambda: bool(game.log))
+    ship = merchant(game, store, maxSpend=600)  # restarted with 600 already tied up
+    await fly(ship, game, lambda: "navigate" in game.ops)
+    assert game.log == [("buy", STOP_A, "IRON", 15, 40)]
+
+
+async def test_a_purchase_whose_answer_was_lost_counts_toward_the_cap():
+    game = Game(two_way())
+    game.watched.add(STOP_B)
+    game.failures["buy"] = [(True, TransportError("dropped"))]
+    ship = merchant(game, maxSpend=600)
+    await fly(ship, game, lambda: "navigate" in game.ops)
+    assert game.log == [("buy", STOP_A, "IRON", 15, 40)]
 
 
 async def test_credits_spent_by_another_ship_are_noticed():

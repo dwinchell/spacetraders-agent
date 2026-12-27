@@ -13,6 +13,7 @@ spec:
     route: [X1-AB12-D41, X1-AB12-F50, X1-AB12-A1]
     # Leave goods out to trade everything a stop exports and the next one imports.
     goods: [IRON, FERTILIZERS, CLOTHING]
+    maxSpend: 20000            # required: most credits this ship may have tied up in unsold goods
     minMargin: "15%"           # of the buy price; or whole credits per unit, such as 25
     maxBuyPrice: 2000          # per unit
     minSellPrice: 40           # per unit

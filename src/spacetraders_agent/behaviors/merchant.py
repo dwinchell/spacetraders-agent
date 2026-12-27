@@ -9,6 +9,9 @@ old it first asks the game for them, which works if another of our ships is
 there. Otherwise it flies on without buying, and that visit fills the shared
 price cache. So a first lap may only collect prices.
 
+It never has more than ``maxSpend`` credits tied up in the goods in its hold.
+At the cap it stops buying, and starts again once a sale frees the credits.
+
 Every trade moves the market's price, so the ship reads the market again
 before it trades the same good twice, and once more before it leaves.
 
@@ -93,6 +96,11 @@ def sell_floor(symbol: str, trade: TradeSpec, costs: Mapping[str, Cost]) -> int:
     return floor
 
 
+def spent_on_cargo(facts: ShipFacts, costs: Mapping[str, Cost]) -> int:
+    """What we paid for the goods still in the hold; goods with no known cost count as free."""
+    return math.ceil(sum(cost.unit_cost * facts.cargo.units_of(symbol) for symbol, cost in costs.items()))
+
+
 def leg_goods(trade: TradeSpec, seller: MarketView, buyer: MarketView) -> set[str]:
     """Goods the orders let us carry from ``seller`` to ``buyer``, before looking at prices."""
     if trade.goods:
@@ -129,7 +137,7 @@ def _reason_to_move_on(
     cargo: list[str],
     costs: Mapping[str, Cost],
     room: int,
-    credits: int | None,
+    spendable: int,
 ) -> str | None:
     """Why flying on could pay off, or None when every price on the route says no."""
     max_age = trade.max_price_age_minutes * 60
@@ -145,7 +153,7 @@ def _reason_to_move_on(
                     return f"checking what {stop} pays for {symbol}"
             elif symbol in views[stop].prices and views[stop].prices[symbol].sell_price >= floor:
                 return f"{stop} buys {symbol}"
-    if room <= 0:
+    if room <= 0 or spendable <= 0:
         return None
     for seller in trade.route:
         buyer = trade.next_stop(seller)
@@ -157,7 +165,7 @@ def _reason_to_move_on(
             continue  # already judged: there is nothing more to buy here now
         if seller in unread or buyer in unread:
             return f"checking prices at {seller if seller in unread else buyer}"
-        if any(credits is None or o.buy_price <= credits for o in offers(trade, views[seller], views[buyer])):
+        if any(o.buy_price <= spendable for o in offers(trade, views[seller], views[buyer])):
             return f"{seller} has goods to buy for {buyer}"
     return None
 
@@ -215,6 +223,10 @@ def decide(
 
     # 3. Buy for the next stop.
     room = facts.cargo.capacity - facts.cargo.units
+    spent = spent_on_cargo(facts, costs)
+    spendable = max(0, trade.max_spend - spent)
+    if credits is not None:
+        spendable = min(spendable, credits)
     if room > 0 and not visit.out_of_credits:
         target = views.get(next_stop)
         if target is None or not target.is_fresh(trade.max_price_age_minutes * 60):
@@ -222,7 +234,8 @@ def decide(
                 symbol
                 for symbol in (leg_goods(trade, here, target) if target else trade.goods or here.exports - NEVER_SELL)
                 if symbol in here.prices
-                and here.prices[symbol].purchase_price <= (trade.limits_for(symbol).max_buy_price or math.inf)
+                and here.prices[symbol].purchase_price
+                <= min(spendable, trade.limits_for(symbol).max_buy_price or math.inf)
             ]
             if affordable and not visit.asked_next:
                 return Step("check_market", Phase.CHECK_PRICES, {"waypoint": next_stop})
@@ -239,9 +252,8 @@ def decide(
                     room,
                     offer.buy_volume,
                     trade.max_lots_per_good * offer.sell_volume - facts.cargo.units_of(offer.symbol),
+                    spendable // max(1, offer.buy_price),
                 )
-                if credits is not None:
-                    units = min(units, credits // max(1, offer.buy_price))
                 if units > 0:
                     prices = {"price": offer.buy_price, "expect": offer.sell_price}
                     return trade_step(
@@ -251,12 +263,13 @@ def decide(
     # 4. Leave the cache with the prices our trades left behind, then move on.
     if visit.traded:
         return Step("get_market", Phase.CHECK_PRICES)
-    reason = _reason_to_move_on(facts.waypoint, trade, views, cargo, costs, room, credits)
+    reason = _reason_to_move_on(facts.waypoint, trade, views, cargo, costs, room, spendable)
     if reason is not None:
         return go_to(facts, next_stop, Phase.GO_TO_MARKET, flight_mode, reason)
     if cargo:
         held = ", ".join(f"{s} {facts.cargo.units_of(s)} (min {sell_floor(s, trade, costs)})" for s in cargo)
-        return Step("idle", Phase.IDLE, reason=f"no stop pays enough for {held}")
+        why = f"no stop pays enough for {held}; {spent} of maxSpend {trade.max_spend} is tied up in the hold"
+        return Step("idle", Phase.IDLE, reason=why)
     return Step("idle", Phase.IDLE, reason="nothing on the route can be traded within the limits")
 
 
@@ -354,11 +367,12 @@ class Merchant(ShipBehavior):
             self.visit.traded.add(step.args["symbol"])
             self.book.finish_purchase(self.symbol, step.args["symbol"], units, total)
             expect = step.args["expect"]
+            spent = spent_on_cargo(self.facts, self.book.costs(self.symbol))
             next_stop = self.trade.next_stop(self.facts.waypoint)
             self.store.record_event(self.symbol, "buy", {**tx, "sellAt": next_stop, "expectedSellPrice": expect})
             return (
                 f"{symbol} {units} @ {price} = {total} cr, expect {expect} at {next_stop} "
-                f"(margin {expect - int(price or 0)}); credits {self.credits}"
+                f"(margin {expect - int(price or 0)}); spent {spent} of {self.trade.max_spend}, credits {self.credits}"
             )
 
         if step.action == "sell":

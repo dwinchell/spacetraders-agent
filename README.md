@@ -137,6 +137,7 @@ spec:
   trade:                       # needs a cargo hold
     route: [X1-AB12-D41, X1-AB12-F50, X1-AB12-A1]   # two or more markets, then back to the first
     goods: [IRON, CLOTHING]    # empty = everything a stop exports and the next one imports
+    maxSpend: 20000            # required; most credits this ship may have tied up in unsold goods
     minMargin: "15%"           # of the buy price; or whole credits per unit, such as 25. Default 1
     maxBuyPrice: 2000          # per unit; default no limit
     minSellPrice: 40           # per unit; default no limit
@@ -153,6 +154,13 @@ At every stop the ship reads the market, sells, refuels, buys for the next stop,
 - **Buying:** a good is bought only if its price is at most `maxBuyPrice`, the next stop is known to pay at
   least `minSellPrice`, and the difference is at least `minMargin`. The best margin per unit goes first. The
   market is read again before each further purchase of the same good, because a purchase raises its price.
+- **Spending cap:** `maxSpend` limits what the ship has paid for the goods now in its hold. At the cap it stops
+  buying but keeps flying and selling, and each sale frees what those goods cost. It holds across restarts.
+  - It is per ship: two merchants with 20000 each can have 40000 tied up together.
+  - Fuel does not count, nor does cargo the bot did not buy for trading.
+  - It limits money tied up, not money lost. With `sellAtLoss: true`, repeated losses can add up to more.
+  - The game takes no maximum price with a purchase, so if a price rises in the moment before one goes
+    through, the ship can end slightly over the cap. It then buys nothing until it is back under.
 - **Margin:** the next stop's last known sell price minus the price here, per unit. Fuel is not included; the
   lap line in the log shows it. The margin decides what is bought, not what is sold: the price can drop while
   the ship is on its way.
@@ -168,9 +176,9 @@ At every stop the ship reads the market, sells, refuels, buys for the next stop,
   price. Raise this to fill a large hold with one good.
 - **Goods:** the default leaves out exchange goods, fuel and antimatter. Name them in `goods` to trade them.
   Other cargo already in the hold is sold too, whether or not it is in `goods`.
-- **Not covered:** there is no limit on the total spent, so a merchant can use all your credits (it refuels
-  first). Two merchants on one route do not know about each other's cargo. The route stays in one system and
-  visits each stop once per lap, and goods are bought for the next stop only, not for one further on.
+- **Not covered:** there is no cap on what all merchants spend together, and two merchants on one route do not
+  know about each other's cargo. The route stays in one system and visits each stop once per lap, and goods
+  are bought for the next stop only, not for one further on.
 
 ### Shared prices
 
@@ -207,7 +215,7 @@ A merchant's profit on a sale is the sale price minus what it paid, before fuel:
 
 ```text
 CALLSIGN-5 check_market X1-AB12-F50 from here: no prices, none of our ships is there (timeout 120s)
-CALLSIGN-5 buy IRON 20 @ 40 = 800 cr, expect 80 at X1-AB12-F50 (margin 40); credits 175600 (timeout 120s)
+CALLSIGN-5 buy IRON 20 @ 40 = 800 cr, expect 80 at X1-AB12-F50 (margin 40); spent 800 of 20000, credits 175600 (timeout 120s)
 CALLSIGN-5 sell IRON 20 @ 78 = 1560 cr, profit 760 (paid 800); credits 177160 (timeout 120s)
 CALLSIGN-5 lap 2: sold 60 units for 4800 cr, goods 2500 cr, fuel 144 cr, profit 2156 cr
 ```
