@@ -46,8 +46,9 @@ def get_status() -> Task:
     return Task(ship=None, op="get_status", method="GET", path="/", priority=Priority.CRITICAL)
 
 
-def get_agent() -> Task:
-    return Task(ship=None, op="get_agent", method="GET", path="/my/agent", priority=Priority.CRITICAL)
+def get_player() -> Task:
+    """Our account: the API's /my/agent endpoint."""
+    return Task(ship=None, op="get_player", method="GET", path="/my/agent", priority=Priority.CRITICAL)
 
 
 # -- ship ------------------------------------------------------------------

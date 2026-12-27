@@ -23,7 +23,7 @@ def facts(
 ):
     items = [CargoItem(symbol=s, units=u) for s, u in (cargo or {}).items()]
     return ShipFacts(
-        symbol="AGENT-1",
+        symbol="SHIP-1",
         system="X1-AB12",
         waypoint=waypoint,
         nav_status=status,
@@ -45,7 +45,7 @@ def spec(**overrides):
 
 def ship_spec(mine=None, survey=None, **overrides):
     """ShipOrdersSpec with the given mine and survey parts (mine defaults to spec())."""
-    return ShipOrdersSpec(ship_symbol="AGENT-1", mine=mine, survey=survey, **overrides)
+    return ShipOrdersSpec(ship_symbol="SHIP-1", mine=mine, survey=survey, **overrides)
 
 
 def survey_spec(**overrides):
@@ -53,8 +53,8 @@ def survey_spec(**overrides):
 
 
 def orders(mine=True, survey=None, **mine_overrides):
-    """ShipOrders for AGENT-1. ``mine=False`` leaves out the mine part."""
-    body = {"shipSymbol": "AGENT-1"}
+    """ShipOrders for SHIP-1. ``mine=False`` leaves out the mine part."""
+    body = {"shipSymbol": "SHIP-1"}
     if mine:
         part = {"waypoint": FIELD, "sellMarket": MARKET, "keep": ["IRON_ORE"]}
         part.update(mine_overrides)
@@ -62,7 +62,7 @@ def orders(mine=True, survey=None, **mine_overrides):
     if survey is not None:
         body["survey"] = survey
     return ShipOrders.model_validate(
-        {"apiVersion": API_VERSION, "kind": "ShipOrders", "metadata": {"name": "agent-1"}, "spec": body}
+        {"apiVersion": API_VERSION, "kind": "ShipOrders", "metadata": {"name": "ship-1"}, "spec": body}
     )
 
 

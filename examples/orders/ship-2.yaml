@@ -3,11 +3,11 @@
 apiVersion: fleet.spacetraders-agent.local/v1alpha1
 kind: ShipOrders
 metadata:
-  name: agent-2
+  name: callsign-2
   labels:
     role: surveyor
 spec:
-  shipSymbol: AGENT-2
+  shipSymbol: CALLSIGN-2
   survey:
     waypoint: X1-AB12-B7
     maxActiveSurveys: 10

@@ -30,11 +30,11 @@ def nav(waypoint, status="IN_ORBIT"):
 def ship(waypoint=FIELD, status="IN_ORBIT", cargo=None):
     inv = [{"symbol": s, "units": u} for s, u in (cargo or {}).items()]
     return {
-        "symbol": "AGENT-1",
+        "symbol": "SHIP-1",
         "nav": nav(waypoint, status),
         "cargo": {"capacity": 30, "units": sum(i["units"] for i in inv), "inventory": inv},
         "fuel": {"current": 400, "capacity": 400},
-        "cooldown": {"shipSymbol": "AGENT-1", "totalSeconds": 0, "remainingSeconds": 0},
+        "cooldown": {"shipSymbol": "SHIP-1", "totalSeconds": 0, "remainingSeconds": 0},
         "mounts": [{"symbol": "MOUNT_MINING_LASER_I"}],
     }
 
@@ -80,8 +80,8 @@ def make_miner(script, store=None, mine=True, survey=None, **mine_overrides):
 
 async def test_extract_applies_cargo_and_cooldown():
     extract_resp = {
-        "cooldown": {"shipSymbol": "AGENT-1", "totalSeconds": 70, "remainingSeconds": 70},
-        "extraction": {"shipSymbol": "AGENT-1", "yield": {"symbol": "IRON_ORE", "units": 6}},
+        "cooldown": {"shipSymbol": "SHIP-1", "totalSeconds": 70, "remainingSeconds": 70},
+        "extraction": {"shipSymbol": "SHIP-1", "yield": {"symbol": "IRON_ORE", "units": 6}},
         "cargo": {"capacity": 30, "units": 6, "inventory": [{"symbol": "IRON_ORE", "units": 6}]},
         "events": [],
     }
@@ -92,13 +92,13 @@ async def test_extract_applies_cargo_and_cooldown():
     assert miner.facts.cargo.units == 6
     assert miner.facts.cooldown_ready_at == clock.t + 70.5
     assert store.events(kind="extract")[0]["data"] == {"symbol": "IRON_ORE", "units": 6, "survey": None}
-    assert store.get_status("AGENT-1")["phase"] == Phase.EXTRACT.value
+    assert store.get_status("SHIP-1")["phase"] == Phase.EXTRACT.value
 
 
 async def test_next_extract_is_submitted_with_not_before():
     extract_resp = {
-        "cooldown": {"shipSymbol": "AGENT-1", "totalSeconds": 70, "remainingSeconds": 70},
-        "extraction": {"shipSymbol": "AGENT-1", "yield": {"symbol": "IRON_ORE", "units": 6}},
+        "cooldown": {"shipSymbol": "SHIP-1", "totalSeconds": 70, "remainingSeconds": 70},
+        "extraction": {"shipSymbol": "SHIP-1", "yield": {"symbol": "IRON_ORE", "units": 6}},
         "cargo": {"capacity": 30, "units": 6, "inventory": [{"symbol": "IRON_ORE", "units": 6}]},
         "events": [],
     }
@@ -162,7 +162,7 @@ async def test_contract_is_loaded_and_delivery_updates_it():
     await miner.resync()
     step = await miner.step_once()
     assert step.action == "deliver"
-    assert sched.tasks[-1].body == {"shipSymbol": "AGENT-1", "tradeSymbol": "IRON_ORE", "units": 20}
+    assert sched.tasks[-1].body == {"shipSymbol": "SHIP-1", "tradeSymbol": "IRON_ORE", "units": 20}
     assert miner.facts.cargo.units == 7
     step = await miner.step_once()
     assert step.action == "fulfill"
@@ -179,8 +179,8 @@ SURVEY = {
     "expiration": "2026-12-24T13:00:00Z",
     "size": "MODERATE",
 }
-SURVEYOR_SHIP = {**ship(), "symbol": "AGENT-1", "mounts": [{"symbol": "MOUNT_SURVEYOR_I"}]}
-COOLDOWN = {"shipSymbol": "AGENT-1", "totalSeconds": 70, "remainingSeconds": 70}
+SURVEYOR_SHIP = {**ship(), "symbol": "SHIP-1", "mounts": [{"symbol": "MOUNT_SURVEYOR_I"}]}
+COOLDOWN = {"shipSymbol": "SHIP-1", "totalSeconds": 70, "remainingSeconds": 70}
 
 
 async def test_survey_only_ship_stores_surveys_and_logs_what_it_found(caplog):
@@ -195,7 +195,7 @@ async def test_survey_only_ship_stores_surveys_and_logs_what_it_found(caplog):
     assert step.action == "survey"
     stored = SurveyStore(store.connection).entries(FIELD)
     assert [s.signature for s in stored] == ["SIG-ABCDEF12"]
-    assert stored[0].surveyed_by == "AGENT-1"
+    assert stored[0].surveyed_by == "SHIP-1"
     line = next(r.getMessage() for r in caplog.records if " survey at " in r.getMessage())
     assert "1 found [MODERATE IRON_ORE 2, QUARTZ_SAND 1]" in line
     assert "cooldown 70s" in line and "(timeout 120s)" in line
@@ -203,7 +203,7 @@ async def test_survey_only_ship_stores_surveys_and_logs_what_it_found(caplog):
 
 async def test_survey_only_ship_rests_when_the_store_is_full():
     store = Store(":memory:")
-    SurveyStore(store.connection).add([SURVEY], surveyed_by="AGENT-9")
+    SurveyStore(store.connection).add([SURVEY], surveyed_by="SHIP-9")
     miner, sched, _, _ = make_miner(
         [("get_ship", SURVEYOR_SHIP)], store=store, mine=False, survey={"waypoint": FIELD, "maxActiveSurveys": 1}
     )
@@ -216,10 +216,10 @@ async def test_survey_only_ship_rests_when_the_store_is_full():
 async def test_miner_uses_another_ships_survey_and_records_the_yield(caplog):
     caplog.set_level("INFO")
     store = Store(":memory:")
-    SurveyStore(store.connection).add([SURVEY], surveyed_by="AGENT-2")
+    SurveyStore(store.connection).add([SURVEY], surveyed_by="SHIP-2")
     resp = {
         "cooldown": COOLDOWN,
-        "extraction": {"shipSymbol": "AGENT-1", "yield": {"symbol": "IRON_ORE", "units": 9}},
+        "extraction": {"shipSymbol": "SHIP-1", "yield": {"symbol": "IRON_ORE", "units": 9}},
         "cargo": {"capacity": 30, "units": 9, "inventory": [{"symbol": "IRON_ORE", "units": 9}]},
     }
     miner, sched, _, _ = make_miner([("get_ship", ship()), ("extract_survey", resp)], store=store)

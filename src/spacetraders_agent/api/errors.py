@@ -93,7 +93,7 @@ class ApiError(Exception):
 
 
 class AuthError(ApiError):
-    """Token missing, invalid, or the agent no longer exists (often after a server reset)."""
+    """Token missing, invalid, or the player no longer exists (often after a server reset)."""
 
 
 class CooldownError(ApiError):

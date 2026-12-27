@@ -42,7 +42,7 @@ def load_token(token_file: Path) -> str:
         return token
     if not token_file.exists():
         raise SystemExit(
-            f"No agent token. Put it in {token_file} (chmod 600) or set {TOKEN_ENV}."
+            f"No SpaceTraders token. Put it in {token_file} (chmod 600) or set {TOKEN_ENV}."
         )
     mode = token_file.stat().st_mode
     if mode & (stat.S_IRWXG | stat.S_IRWXO):
@@ -101,16 +101,16 @@ async def preflight(scheduler: Scheduler, store: Store) -> None:
         store.set_meta("reset_date", reset_date)
     next_reset = (status.get("serverResets") or {}).get("next")
     try:
-        agent = await scheduler.submit(endpoints.get_agent())
+        player = await scheduler.submit(endpoints.get_player())
     except AuthError as exc:
         raise SystemExit(
-            f"The token was refused ({exc.message}). After a server reset, register a new agent and update the token."
+            f"The token was refused ({exc.message}). After a server reset, register again on the SpaceTraders dashboard and update the token."
         ) from exc
     log.info(
-        "agent %s has %s credits and %s ships; next server reset %s",
-        agent.get("symbol"),
-        agent.get("credits"),
-        agent.get("shipCount"),
+        "player %s has %s credits and %s ships; next server reset %s",
+        player.get("symbol"),
+        player.get("credits"),
+        player.get("shipCount"),
         next_reset,
     )
 

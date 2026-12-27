@@ -32,11 +32,11 @@ def test_expired_surveys_are_retired_not_offered():
 def test_surveys_are_kept_across_restarts(tmp_path):
     db = tmp_path / "state.db"
     store = Store(db)
-    SurveyStore(store.connection).add([raw("A", ["IRON_ORE"])], surveyed_by="AGENT-2")
+    SurveyStore(store.connection).add([raw("A", ["IRON_ORE"])], surveyed_by="SHIP-2")
     store.close()
     again = SurveyStore(Store(db).connection)
     assert again.active_count("X1-AB12-B7", NOW) == 1
-    assert again.entries()[0].surveyed_by == "AGENT-2"
+    assert again.entries()[0].surveyed_by == "SHIP-2"
 
 
 def test_describe_counts_deposits():

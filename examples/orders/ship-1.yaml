@@ -5,11 +5,11 @@
 apiVersion: fleet.spacetraders-agent.local/v1alpha1
 kind: ShipOrders
 metadata:
-  name: agent-1
+  name: callsign-1
   labels:
     role: miner
 spec:
-  shipSymbol: AGENT-1
+  shipSymbol: CALLSIGN-1
   paused: false
   priorityClass: revenue
   flightMode: CRUISE

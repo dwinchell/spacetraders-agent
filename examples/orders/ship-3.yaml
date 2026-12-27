@@ -2,11 +2,11 @@
 apiVersion: fleet.spacetraders-agent.local/v1alpha1
 kind: ShipOrders
 metadata:
-  name: agent-3
+  name: callsign-3
   labels:
     role: miner
 spec:
-  shipSymbol: AGENT-3
+  shipSymbol: CALLSIGN-3
   mine:
     waypoint: X1-AB12-B7
     sellMarket: X1-AB12-B6

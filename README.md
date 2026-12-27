@@ -43,9 +43,9 @@ orders/*.yaml --> FileOrdersSource --> Fleet supervisor --> one Miner coroutine 
 apiVersion: fleet.spacetraders-agent.local/v1alpha1
 kind: ShipOrders
 metadata:
-  name: agent-1                # ship symbol, lowercased
+  name: callsign-1             # ship symbol, lowercased
 spec:
-  shipSymbol: AGENT-1
+  shipSymbol: CALLSIGN-1
   paused: false
   priorityClass: revenue       # contracts | revenue | scouting
   flightMode: CRUISE
@@ -88,12 +88,12 @@ Each API call gets one info line when it finishes, ending with the timeout it wa
 started 120 seconds after it was allowed to run is dropped and the ship decides again from fresh facts.
 
 ```text
-AGENT-2 survey at X1-AB12-B7: 2 found [MODERATE IRON_ORE 3, QUARTZ_SAND 1 | SMALL COPPER_ORE 2], 6 on hand; cooldown 70s (timeout 120s)
-AGENT-3 extract_survey at X1-AB12-B7: IRON_ORE 9 with survey 4f2a91c0, hold 18/30; cooldown 70s (timeout 190s)
-AGENT-3 navigate to X1-AB12-B6 CRUISE: arrives in 41s, fuel 352/400 (timeout 120s)
-AGENT-3 sell IRON_ORE 27 @ 45 = 1215 cr, profit 1053 (fuel cost 162); credits 176400 (timeout 120s)
-AGENT-3 refuel 2 fuel @ 72 = 144 cr, tank 400/400 (timeout 120s)
-AGENT-3 cycle 4: sold 27 units for 1215 cr, fuel 144 cr, profit 1071 cr
+CALLSIGN-2 survey at X1-AB12-B7: 2 found [MODERATE IRON_ORE 3, QUARTZ_SAND 1 | SMALL COPPER_ORE 2], 6 on hand; cooldown 70s (timeout 120s)
+CALLSIGN-3 extract_survey at X1-AB12-B7: IRON_ORE 9 with survey 4f2a91c0, hold 18/30; cooldown 70s (timeout 190s)
+CALLSIGN-3 navigate to X1-AB12-B6 CRUISE: arrives in 41s, fuel 352/400 (timeout 120s)
+CALLSIGN-3 sell IRON_ORE 27 @ 45 = 1215 cr, profit 1053 (fuel cost 162); credits 176400 (timeout 120s)
+CALLSIGN-3 refuel 2 fuel @ 72 = 144 cr, tank 400/400 (timeout 120s)
+CALLSIGN-3 cycle 4: sold 27 units for 1215 cr, fuel 144 cr, profit 1071 cr
 ```
 
 Profit on a sale is the sale price minus a fuel cost: the fuel bought on the ship's previous trip, divided
@@ -115,15 +115,15 @@ cd ~/spacetraders-agent
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 
-# Agent token: never in the repo or a manifest
+# SpaceTraders token: never in the repo or a manifest
 mkdir -p ~/.config/spacetraders-agent
 install -m 600 /dev/null ~/.config/spacetraders-agent/token
 $EDITOR ~/.config/spacetraders-agent/token
 
 # Orders: one file per ship
 mkdir -p orders
-cp examples/orders/agent-1.yaml orders/
-$EDITOR orders/agent-1.yaml
+cp examples/orders/ship-1.yaml orders/
+$EDITOR orders/ship-1.yaml
 .venv/bin/spacetraders-agent validate --orders orders
 
 .venv/bin/spacetraders-agent --plain-logs run --orders orders
