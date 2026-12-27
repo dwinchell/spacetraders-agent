@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 
-from helpers import FIELD, MARKET, orders
+from helpers import FIELD, GAS_GIANT, MARKET, REFINERY, orders
 
 from spacetraders_agent.api.errors import ApiError, CooldownError, ErrorCode, SurveyError, TaskExpired
 from spacetraders_agent.behaviors.miner import Miner, Phase
@@ -61,12 +61,12 @@ class FakeClock:
         return self.t
 
 
-def make_miner(script, store=None, mine=True, survey=None, **mine_overrides):
+def make_miner(script, store=None, mine=True, survey=None, siphon=None, **mine_overrides):
     clock = FakeClock()
     store = store or Store(":memory:")
     sched = ScriptedScheduler(script)
     miner = Miner(
-        orders(mine=mine, survey=survey, **mine_overrides),
+        orders(mine=mine, survey=survey, siphon=siphon, **mine_overrides),
         sched,
         store,
         SurveyStore(store.connection),
@@ -296,3 +296,101 @@ async def test_cycle_summary_sets_next_trips_cost_per_unit(caplog):
     assert miner.cost_per_unit == 6.0
     assert "cycle 1: sold 20 units for 900 cr, fuel 120 cr, profit 780 cr" in caplog.text
     assert store.events(kind="cycle")[0]["data"]["profit"] == 780
+
+
+# -- siphoning -------------------------------------------------------------------
+
+
+async def test_siphon_trip_from_gas_giant_to_refinery_and_back(caplog):
+    """A whole trip: siphon, drop the unwanted gas, sell the rest at the refinery, refuel, return."""
+    caplog.set_level("INFO")
+
+    def cargo(**goods):
+        inv = [{"symbol": s, "units": u} for s, u in goods.items()]
+        return {"capacity": 30, "units": sum(goods.values()), "inventory": inv}
+
+    def siphoned(symbol, units, hold):
+        return {
+            "cooldown": COOLDOWN,
+            "siphon": {"shipSymbol": "SHIP-1", "yield": {"symbol": symbol, "units": units}},
+            "cargo": hold,
+            "events": [],
+        }
+
+    def arrive(waypoint, fuel):
+        return {"nav": nav(waypoint), "fuel": {"current": fuel, "capacity": 400}}
+
+    refinery = {
+        "symbol": REFINERY,
+        "tradeGoods": [
+            {"symbol": "HYDROCARBON", "type": "IMPORT", "tradeVolume": 60, "supply": "SCARCE", "purchasePrice": 60, "sellPrice": 30},
+            {"symbol": "FUEL", "type": "EXPORT", "tradeVolume": 180, "supply": "HIGH", "purchasePrice": 70, "sellPrice": 60},
+        ],
+    }
+    sale = {
+        "agent": {"credits": 5810},
+        "cargo": cargo(),
+        "transaction": {"tradeSymbol": "HYDROCARBON", "units": 27, "pricePerUnit": 30, "totalPrice": 810},
+    }
+    fueled = {
+        "fuel": {"current": 400, "capacity": 400},
+        "transaction": {"tradeSymbol": "FUEL", "units": 3, "pricePerUnit": 70, "totalPrice": 210},
+    }
+    start = {
+        **ship(waypoint=GAS_GIANT),
+        "mounts": [{"symbol": "MOUNT_GAS_SIPHON_I"}],
+        "modules": [{"symbol": "MODULE_GAS_PROCESSOR_I"}, {"symbol": "MODULE_CARGO_HOLD_I"}],
+    }
+    miner, sched, store, clock = make_miner(
+        [
+            ("get_ship", start),
+            ("siphon", siphoned("LIQUID_NITROGEN", 4, cargo(LIQUID_NITROGEN=4))),
+            ("jettison", {"cargo": cargo()}),
+            ("siphon", siphoned("HYDROCARBON", 27, cargo(HYDROCARBON=27))),
+            ("navigate", arrive(REFINERY, 150)),
+            ("dock", {"nav": nav(REFINERY, "DOCKED")}),
+            ("get_market", refinery),
+            ("sell", sale),
+            ("refuel", fueled),
+            ("orbit", {"nav": nav(REFINERY)}),
+            ("navigate", arrive(GAS_GIANT, 300)),
+        ],
+        mine=False,
+        siphon={"waypoint": GAS_GIANT, "sellMarket": REFINERY, "keep": ["HYDROCARBON"]},
+    )
+    await miner.resync()
+    while sched.script:
+        await miner.step_once()
+
+    first, second = [t for t in sched.tasks if t.op == "siphon"]
+    assert (first.method, first.path, first.body) == ("POST", "/my/ships/SHIP-1/siphon", None)
+    assert second.not_before == clock.t + 70.5
+    sold = next(t for t in sched.tasks if t.op == "sell")
+    assert sold.body == {"symbol": "HYDROCARBON", "units": 27}
+    assert [e["data"]["units"] for e in store.events(kind="siphon")] == [27, 4]  # newest first
+    lines = [r.getMessage() for r in caplog.records]
+    assert any(
+        f"siphon at {GAS_GIANT}: HYDROCARBON 27, hold 27/30; cooldown 70s (timeout 190s)" in line for line in lines
+    )
+    assert any("sell HYDROCARBON 27 @ 30 = 810 cr" in line for line in lines)
+    assert any("cycle 1: sold 27 units for 810 cr, fuel 210 cr, profit 600 cr" in line for line in lines)
+
+
+async def test_siphon_at_a_waypoint_without_gas_reports_the_games_error():
+    start = {
+        **ship(waypoint=GAS_GIANT),
+        "mounts": [{"symbol": "MOUNT_GAS_SIPHON_I"}],
+        "modules": [{"symbol": "MODULE_GAS_PROCESSOR_I"}],
+    }
+    err = ApiError(400, ErrorCode.SIPHON_INVALID_WAYPOINT, "not a gas giant")
+    miner, _, store, _ = make_miner(
+        [("get_ship", start), ("siphon", err), ("get_ship", start)],
+        mine=False,
+        siphon={"waypoint": GAS_GIANT, "sellMarket": REFINERY},
+    )
+    phases = []
+    record = store.set_status
+    store.set_status = lambda ship, **f: (phases.append((f.get("phase"), f.get("message"))), record(ship, **f))
+    await miner.resync()
+    await miner.step_once()
+    assert any(phase == "Error" and "not a gas giant" in message for phase, message in phases)

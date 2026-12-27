@@ -12,6 +12,7 @@ This first version has:
   store, so one ship can survey while others mine with the results. A mining ship drops unwanted goods,
   delivers contract goods to the contract's destination, sells everything else at the orders' sell market
   whatever the price, refuels, and repeats.
+- **Siphon behavior:** a ship can siphon a gas giant and sell the gas to a refinery, in the same loop.
 - **Scheduler:** the only code that calls the API. A delay heap holds tasks until their cooldown or arrival
   time, a priority queue picks the next ready task, and a rate limiter keeps the account at 2 requests per
   second with the 30-request burst held back for urgent work.
@@ -37,7 +38,8 @@ orders/*.yaml --> FileOrdersSource --> Fleet supervisor --> one Miner coroutine 
 
 ## ShipOrders
 
-`survey` and `mine` are independent fields: set either one, or both.
+`survey` and `mine` are independent fields: set either one, or both. A ship that siphons gas has a `siphon`
+field instead (see [Siphoning gas](#siphoning-gas)).
 
 ```yaml
 apiVersion: fleet.spacetraders-agent.local/v1alpha1
@@ -82,6 +84,46 @@ contract still needs them), delivers them to each good's destination when the ho
 at `sellMarket`, and fulfills the contract once every delivery is done. Accepting a contract stays your
 decision: the miner reads the contract and sells everything until it is accepted.
 
+### Siphoning gas
+
+```yaml
+spec:
+  shipSymbol: CALLSIGN-4
+  siphon:                      # needs a gas siphon mount and a gas processor module
+    waypoint: X1-AB12-C40      # a gas giant
+    sellMarket: X1-AB12-F50    # the refinery: a market that imports HYDROCARBON
+    keep: [HYDROCARBON]        # drop the gases the refinery does not buy
+```
+
+The ship flies to the gas giant, siphons after each cooldown until the hold is full, sells at `sellMarket`
+whatever the price, refuels, and goes back. `siphon` also takes `jettisonOthers`, `unloadAtCargoFraction`,
+`refuelBelowFraction` and `contract`, which work as they do for `mine`.
+
+- **What a refinery is:** the game has no refinery waypoint type. Its docs use the word for a place that turns
+  hydrocarbon into fuel, which in the API is a market with `HYDROCARBON` in its imports and usually `FUEL` in
+  its exports. An exchange market that lists `HYDROCARBON` works too, though imports usually pay more.
+- **Set `keep`:** a gas giant can also give `LIQUID_HYDROGEN` and `LIQUID_NITROGEN`. With an empty `keep` they
+  take up room in the hold, and whatever `sellMarket` does not buy is dropped there.
+- **One job per ship:** `siphon` cannot be combined with `survey` or `mine`. Surveys only apply to mining.
+- **Not covered:** refining on board with a refinery module (the API's `refine` action).
+
+To find a gas giant and the refineries in a system (`SYS`, for example `X1-AB12`):
+
+```bash
+TOKEN=$(cat ~/.config/spacetraders-agent/token); API=https://api.spacetraders.io/v2; SYS=X1-AB12
+get() { sleep 0.6; curl -s "$API/systems/$SYS/waypoints$1" -H "Authorization: Bearer $TOKEN"; }
+
+get '?type=GAS_GIANT' | jq -r '.data[].symbol'
+
+for PAGE in 1 2 3; do get "?traits=MARKETPLACE&limit=20&page=$PAGE" | jq -r '.data[].symbol'; done |
+while read -r WP; do
+  get "/$WP/market" | jq -r '.data | select(any(.imports[], .exchange[]; .symbol == "HYDROCARBON"))
+    | "\(.symbol) buys HYDROCARBON, exports \([.exports[].symbol] | join(", "))"'
+done
+```
+
+A `SHIP_SIPHON_DRONE` from a shipyard should come with both parts; check `mounts` and `modules` on the ship.
+
 ## Logs
 
 Each API call gets one info line when it finishes, ending with the timeout it was given. A call that has not
@@ -90,6 +132,7 @@ started 120 seconds after it was allowed to run is dropped and the ship decides 
 ```text
 CALLSIGN-2 survey at X1-AB12-B7: 2 found [MODERATE IRON_ORE 3, QUARTZ_SAND 1 | SMALL COPPER_ORE 2], 6 on hand; cooldown 70s (timeout 120s)
 CALLSIGN-3 extract_survey at X1-AB12-B7: IRON_ORE 9 with survey 4f2a91c0, hold 18/30; cooldown 70s (timeout 190s)
+CALLSIGN-4 siphon at X1-AB12-C40: HYDROCARBON 8, hold 24/40; cooldown 70s (timeout 190s)
 CALLSIGN-3 navigate to X1-AB12-B6 CRUISE: arrives in 41s, fuel 352/400 (timeout 120s)
 CALLSIGN-3 sell IRON_ORE 27 @ 45 = 1215 cr, profit 1053 (fuel cost 162); credits 176400 (timeout 120s)
 CALLSIGN-3 refuel 2 fuel @ 72 = 144 cr, tank 400/400 (timeout 120s)
@@ -104,8 +147,8 @@ The `apiVersion` group is a placeholder; change `API_GROUP` in `src/spacetraders
 before creating the CRD. Unknown fields are rejected, as a CRD schema would. A file that stops validating is
 logged and the ship keeps its last valid orders.
 
-See [`examples/orders/`](examples/orders/) for ready-to-edit files: survey and mine, survey only, and
-mine only.
+See [`examples/orders/`](examples/orders/) for ready-to-edit files: survey and mine, survey only, mine
+only, and siphon.
 
 ## Running on Fedora in WSL
 
@@ -160,8 +203,8 @@ next start.
 .venv/bin/pytest
 ```
 
-The scheduler, limiter, queue, orders loader, survey store and the survey and mine decisions are tested
-without network access.
+The scheduler, limiter, queue, orders loader, survey store and the survey, mine and siphon decisions are
+tested without network access.
 
 ## Layout
 
@@ -176,7 +219,7 @@ src/spacetraders_agent/
   sched/scheduler.py   dispatch loop
   orders/models.py     ShipOrders schema (source of truth for the CRD)
   orders/source.py     FileOrdersSource; K8sOrdersSource later
-  behaviors/miner.py   survey and mine decisions and runtime
+  behaviors/miner.py   survey, mine and siphon decisions and runtime
   surveys.py           shared survey store (SQLite)
   state/store.py       SQLite: status, events, metadata
   fleet.py             one behavior per ShipOrders

@@ -89,6 +89,10 @@ def extract_with_survey(ship: str, survey_raw: dict[str, Any], priority: Priorit
     )
 
 
+def siphon(ship: str, priority: Priority, not_before: float = 0.0) -> Task:
+    return _ship_task(ship, "siphon", "POST", "siphon", priority, not_before=not_before)
+
+
 def jettison(ship: str, symbol: str, units: int, priority: Priority) -> Task:
     return _ship_task(ship, "jettison", "POST", "jettison", priority, body={"symbol": symbol, "units": units})
 

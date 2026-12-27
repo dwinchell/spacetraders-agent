@@ -37,6 +37,7 @@ def test_example_files_are_valid():
     assert result.orders["CALLSIGN-1"].spec.roles == "survey+mine"
     assert result.orders["CALLSIGN-2"].spec.roles == "survey"
     assert result.orders["CALLSIGN-3"].spec.roles == "mine"
+    assert result.orders["CALLSIGN-4"].spec.roles == "siphon"
 
 
 def spec_of(body):
@@ -65,6 +66,37 @@ def test_survey_and_mine_waypoints_must_match():
 def test_orders_need_survey_or_mine():
     with pytest.raises(ValidationError, match="spec.survey, spec.mine or both"):
         spec_of({})
+
+
+SIPHON = {"waypoint": "A-B-G", "sellMarket": "A-B-R"}
+
+
+def test_siphon_orders_and_their_defaults():
+    s = spec_of({"siphon": {**SIPHON, "keep": ["HYDROCARBON"], "contract": {"contractId": "c-1"}}})
+    assert s.roles == "siphon"
+    assert s.work_waypoint == "A-B-G"
+    assert s.gather is s.siphon
+    assert s.siphon.unload_at_cargo_fraction == 0.9
+    assert s.siphon.contract.contract_id == "c-1"
+
+
+@pytest.mark.parametrize("missing", ["waypoint", "sellMarket"])
+def test_siphon_needs_a_gas_giant_and_a_market(missing):
+    with pytest.raises(ValidationError, match=missing):
+        spec_of({"siphon": {k: v for k, v in SIPHON.items() if k != missing}})
+
+
+@pytest.mark.parametrize(
+    "other", [{"survey": {"waypoint": "A-B-C"}}, {"mine": {"waypoint": "A-B-C", "sellMarket": "A-B-D"}}]
+)
+def test_siphon_cannot_be_combined_with_survey_or_mine(other):
+    with pytest.raises(ValidationError, match="spec.siphon cannot be combined"):
+        spec_of({"siphon": SIPHON, **other})
+
+
+def test_survey_settings_are_rejected_for_siphon():
+    with pytest.raises(ValidationError, match="useSurveys"):
+        spec_of({"siphon": {**SIPHON, "useSurveys": True}})
 
 
 def test_defaults_are_filled(tmp_path):

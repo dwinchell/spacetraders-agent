@@ -1,0 +1,14 @@
+# Siphon gas from a gas giant and sell it to a refinery.
+# Needs a gas siphon mount and a gas processor module (a siphon drone should have both).
+apiVersion: fleet.spacetraders-agent.local/v1alpha1
+kind: ShipOrders
+metadata:
+  name: callsign-4
+  labels:
+    role: siphoner
+spec:
+  shipSymbol: CALLSIGN-4
+  siphon:
+    waypoint: X1-AB12-C40      # a gas giant
+    sellMarket: X1-AB12-F50    # the refinery: a market that imports HYDROCARBON
+    keep: [HYDROCARBON]        # other gases are dropped, because the refinery does not buy them

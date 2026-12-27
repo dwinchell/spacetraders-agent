@@ -1,19 +1,21 @@
-"""Survey and mine behavior.
+"""Survey, mine and siphon behavior.
 
-A ShipOrders object can ask a ship to survey, to mine, or both. A survey-only
-ship parks at its asteroid and keeps the shared survey store topped up; a
-mining ship uses the best stored survey for its asteroid, whichever ship made
-it. With both set, the ship surveys whenever the store runs low and mines in
-between.
+A ShipOrders object can ask a ship to survey, to mine, or both, or to siphon.
+A survey-only ship parks at its asteroid and keeps the shared survey store
+topped up; a mining ship uses the best stored survey for its asteroid,
+whichever ship made it. With both set, the ship surveys whenever the store runs
+low and mines in between. A siphoning ship runs the same loop as a mining one,
+at a gas giant and without surveys.
 
 The behavior decides its next step from the ship's observed facts (location, nav
 status, cargo, fuel, cooldown) rather than a saved "current step", so a
 restart or an orders change is just a resync, like a Kubernetes controller.
 
-Mining loop: go to the asteroid -> survey (if ordered) -> extract until the hold
-reaches the unload threshold, dropping unwanted goods as they come in ->
-deliver contract goods (if the orders name a contract) -> sell the rest at the
-orders' sell market (always, whatever the price) -> refuel -> repeat.
+Loop: go to the asteroid or gas giant -> survey (if ordered) -> extract or
+siphon until the hold reaches the unload threshold, dropping unwanted goods as
+they come in -> deliver contract goods (if the orders name a contract) -> sell
+the rest at the orders' sell market (always, whatever the price) -> refuel ->
+repeat.
 
 ``decide()`` is pure and holds all the game logic. ``Miner`` turns its steps
 into scheduler tasks and applies the responses.
@@ -42,7 +44,14 @@ from spacetraders_agent.api.errors import (
     TransportError,
 )
 from spacetraders_agent.api.models import Cargo, Contract, Cooldown, Fuel, Market, Nav, Ship
-from spacetraders_agent.orders.models import MineSpec, ShipOrders, ShipOrdersSpec, SurveySpec
+from spacetraders_agent.orders.models import (
+    GatherSpec,
+    MineSpec,
+    ShipOrders,
+    ShipOrdersSpec,
+    SiphonSpec,
+    SurveySpec,
+)
 from spacetraders_agent.sched.task import PRIORITY_BY_CLASS, Priority, Task
 from spacetraders_agent.surveys import EXHAUSTED, EXPIRED, REJECTED, describe
 
@@ -64,8 +73,10 @@ SURVEY_ERROR_STATUS = {
 class Phase(StrEnum):
     RESYNC = "Resync"
     GO_TO_ASTEROID = "GoingToAsteroid"
+    GO_TO_GAS_GIANT = "GoingToGasGiant"
     SURVEY = "Surveying"
     EXTRACT = "Extracting"
+    SIPHON = "Siphoning"
     JETTISON = "Jettisoning"
     GO_TO_DELIVERY = "GoingToDelivery"
     DELIVER = "Delivering"
@@ -94,6 +105,7 @@ class ShipFacts:
     fuel: Fuel
     cooldown_ready_at: float  # monotonic; 0 when no cooldown
     mounts: frozenset[str]
+    modules: frozenset[str] = frozenset()
 
     @classmethod
     def from_ship(cls, ship: Ship, now: float, wall: datetime) -> ShipFacts:
@@ -109,6 +121,7 @@ class ShipFacts:
             fuel=ship.fuel,
             cooldown_ready_at=0.0,
             mounts=frozenset(m.symbol for m in ship.mounts),
+            modules=frozenset(m.symbol for m in ship.modules),
         )
         facts.apply_nav(ship.nav, now, wall, fresh=False)
         if ship.cooldown is not None and ship.cooldown.remaining_seconds > 0:
@@ -122,6 +135,14 @@ class ShipFacts:
     @property
     def has_mining_laser(self) -> bool:
         return any(m.startswith("MOUNT_MINING_LASER") for m in self.mounts)
+
+    @property
+    def has_gas_siphon(self) -> bool:
+        return any(m.startswith("MOUNT_GAS_SIPHON") for m in self.mounts)
+
+    @property
+    def has_gas_processor(self) -> bool:
+        return any(m.startswith("MODULE_GAS_PROCESSOR") for m in self.modules)
 
     @property
     def docked(self) -> bool:
@@ -203,19 +224,19 @@ def reserved_units(contract: Contract | None, symbol: str, units: int) -> int:
     return min(units, contract.remaining_for(symbol))
 
 
-def mined_units(facts: ShipFacts) -> int:
+def gathered_units(facts: ShipFacts) -> int:
     return sum(i.units for i in facts.cargo.inventory if i.symbol not in NEVER_SELL)
 
 
-def unload_threshold(facts: ShipFacts, spec: MineSpec) -> int:
+def unload_threshold(facts: ShipFacts, spec: GatherSpec) -> int:
     return max(1, math.ceil(facts.cargo.capacity * spec.unload_at_cargo_fraction))
 
 
-def needs_fuel(facts: ShipFacts, spec: MineSpec) -> bool:
+def needs_fuel(facts: ShipFacts, spec: GatherSpec) -> bool:
     return facts.fuel.capacity > 0 and facts.fuel.current < facts.fuel.capacity * spec.refuel_below_fraction
 
 
-def wanted_goods(spec: MineSpec, contract: Contract | None) -> set[str]:
+def wanted_goods(spec: GatherSpec, contract: Contract | None) -> set[str]:
     wanted = set(spec.keep)
     if contract is not None:
         wanted |= contract.wanted_goods
@@ -246,7 +267,7 @@ def _delivery_step(facts: ShipFacts, contract: Contract | None) -> Step | None:
     return None
 
 
-def _market_step(facts: ShipFacts, spec: MineSpec, visit: VisitState, contract: Contract | None) -> Step | None:
+def _market_step(facts: ShipFacts, spec: GatherSpec, visit: VisitState, contract: Contract | None) -> Step | None:
     """Sell everything the market buys (whatever the price), refuel, drop the rest."""
     sellable = []
     for item in facts.cargo.inventory:
@@ -291,7 +312,7 @@ def _wants_survey(surveying: SurveySpec | None, active_surveys: int) -> bool:
 
 def _field_step(
     facts: ShipFacts,
-    spec: MineSpec,
+    spec: GatherSpec,
     surveying: SurveySpec | None,
     survey: dict[str, Any] | None,
     active_surveys: int,
@@ -306,14 +327,17 @@ def _field_step(
                     return Step("orbit", Phase.JETTISON)
                 return Step("jettison", Phase.JETTISON, {"symbol": item.symbol, "units": item.units})
 
-    if mined_units(facts) >= unload_threshold(facts, spec):
+    if gathered_units(facts) >= unload_threshold(facts, spec):
         return _unload_route(facts, spec, contract, flight_mode)
     if facts.cargo.units >= facts.cargo.capacity:
-        return Step("halt", Phase.ERROR, reason="hold is full of goods the miner does not sell (fuel or antimatter)")
+        return Step("halt", Phase.ERROR, reason="hold is full of goods the ship does not sell (fuel or antimatter)")
 
+    siphoning = isinstance(spec, SiphonSpec)
     if facts.docked:
-        return Step("orbit", Phase.EXTRACT)
+        return Step("orbit", Phase.SIPHON if siphoning else Phase.EXTRACT)
     wait_until = facts.cooldown_ready_at
+    if siphoning:
+        return Step("siphon", Phase.SIPHON, not_before=wait_until)
     if survey is not None:
         return Step("extract_survey", Phase.EXTRACT, {"survey": survey}, not_before=wait_until)
     if _wants_survey(surveying, active_surveys):
@@ -336,7 +360,7 @@ def _survey_only_step(facts: ShipFacts, surveying: SurveySpec, active_surveys: i
     return Step("survey", Phase.SURVEY, not_before=facts.cooldown_ready_at)
 
 
-def _unload_route(facts: ShipFacts, spec: MineSpec, contract: Contract | None, flight_mode: str) -> Step:
+def _unload_route(facts: ShipFacts, spec: GatherSpec, contract: Contract | None, flight_mode: str) -> Step:
     """Full hold: deliver contract goods first, then sell the rest."""
     if contract is not None:
         for item in facts.cargo.inventory:
@@ -359,15 +383,21 @@ def decide(
 
     ``survey`` is the stored survey to mine with (None for a plain extract),
     and ``active_surveys`` is how many usable surveys the store holds for the
-    asteroid.
+    asteroid; a siphoning ship uses neither.
     """
-    spec, surveying = orders.mine, orders.survey
-    if spec is not None and not facts.has_mining_laser:
+    spec, surveying = orders.gather, orders.survey
+    to_field = Phase.GO_TO_GAS_GIANT if orders.siphon is not None else Phase.GO_TO_ASTEROID
+    if orders.siphon is not None:
+        if not facts.has_gas_siphon:
+            return Step("halt", Phase.ERROR, reason="orders say siphon but the ship has no gas siphon mount")
+        if not facts.has_gas_processor:
+            return Step("halt", Phase.ERROR, reason="orders say siphon but the ship has no gas processor module")
+    if orders.mine is not None and not facts.has_mining_laser:
         return Step("halt", Phase.ERROR, reason="orders say mine but the ship has no mining laser mount")
     if surveying is not None and not facts.has_surveyor:
         return Step("halt", Phase.ERROR, reason="orders say survey but the ship has no surveyor mount")
     if facts.nav_status == "IN_TRANSIT":
-        phase = Phase.GO_TO_ASTEROID if facts.destination == orders.work_waypoint else Phase.GO_TO_MARKET
+        phase = to_field if facts.destination == orders.work_waypoint else Phase.GO_TO_MARKET
         return Step("wait", phase, not_before=facts.arrival_at)
 
     if spec is None:
@@ -395,15 +425,15 @@ def decide(
             return step
         if at_field:
             return field()
-        return go_to(facts, spec.waypoint, Phase.GO_TO_ASTEROID, flight_mode)
+        return go_to(facts, spec.waypoint, to_field, flight_mode)
 
     if at_field:
         return field()
 
     # Somewhere else: after a delivery, a restart, or new orders.
-    if mined_units(facts) >= unload_threshold(facts, spec):
+    if gathered_units(facts) >= unload_threshold(facts, spec):
         return _unload_route(facts, spec, contract, flight_mode)
-    return go_to(facts, spec.waypoint, Phase.GO_TO_ASTEROID, flight_mode)
+    return go_to(facts, spec.waypoint, to_field, flight_mode)
 
 
 # --------------------------------------------------------------------------
@@ -416,7 +446,7 @@ def _utcnow() -> datetime:
 
 
 class Miner:
-    """Runs one ship's ``survey`` and/or ``mine`` orders."""
+    """Runs one ship's ``survey``, ``mine`` or ``siphon`` orders."""
 
     def __init__(
         self,
@@ -433,6 +463,7 @@ class Miner:
         self.orders = orders
         self.spec: ShipOrdersSpec = orders.spec
         self.mine: MineSpec | None = orders.spec.mine
+        self.gather: MineSpec | SiphonSpec | None = orders.spec.gather
         self.surveying: SurveySpec | None = orders.spec.survey
         self.symbol = orders.spec.ship_symbol
         self.priority: Priority = PRIORITY_BY_CLASS[orders.spec.priority_class]
@@ -517,12 +548,12 @@ class Miner:
         await self._refresh_contract()
 
     async def _refresh_contract(self) -> None:
-        if self.mine is None or self.mine.contract is None:
+        if self.gather is None or self.gather.contract is None:
             self.contract = None
             return
         try:
             data = await self.scheduler.submit(
-                self._with_timeout(endpoints.get_contract(self.symbol, self.mine.contract.contract_id, self.priority))
+                self._with_timeout(endpoints.get_contract(self.symbol, self.gather.contract.contract_id, self.priority))
             )
         except ApiError as exc:
             self.contract = None
@@ -567,6 +598,8 @@ class Miner:
             return endpoints.extract(s, p, not_before=step.not_before)
         if step.action == "extract_survey":
             return endpoints.extract_with_survey(s, a["survey"], p, not_before=step.not_before)
+        if step.action == "siphon":
+            return endpoints.siphon(s, p, not_before=step.not_before)
         if step.action == "jettison":
             return endpoints.jettison(s, a["symbol"], a["units"], p)
         if step.action == "sell":
@@ -627,6 +660,13 @@ class Miner:
                 f"{cooldown}"
             )
             self.store.record_event(self.symbol, "extract", {"symbol": symbol, "units": units, "survey": signature})
+        elif action == "siphon":
+            yld = (data.get("siphon") or {}).get("yield") or {}
+            symbol, units = yld.get("symbol"), int(yld.get("units", 0))
+            detail = (
+                f"at {facts.waypoint}: {symbol} {units}, hold {facts.cargo.units}/{facts.cargo.capacity}; {cooldown}"
+            )
+            self.store.record_event(self.symbol, "siphon", {"symbol": symbol, "units": units})
         elif action == "sell":
             tx = data.get("transaction") or {}
             units, total = int(tx.get("units", 0)), int(tx.get("totalPrice", 0))
@@ -680,7 +720,7 @@ class Miner:
                 f"to {step.args['waypoint']} {facts.flight_mode}: arrives in {_secs(facts.arrival_at - now)}, "
                 f"fuel {facts.fuel.current}/{facts.fuel.capacity}"
             )
-            if self.mine is not None and step.args["waypoint"] == self.mine.waypoint and self.cycle_credits:
+            if self.gather is not None and step.args["waypoint"] == self.gather.waypoint and self.cycle_credits:
                 self._finish_cycle()
         elif action in ("orbit", "dock"):
             detail = f"at {facts.waypoint}"

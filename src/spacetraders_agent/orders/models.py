@@ -41,28 +41,43 @@ class SurveySpec(Strict):
 
 
 class ContractSpec(Strict):
-    """Deliver mined goods for an accepted contract before selling the rest."""
+    """Deliver gathered goods for an accepted contract before selling the rest."""
 
     contract_id: str = Field(min_length=1)
     fulfill_when_complete: bool = True
 
 
-class MineSpec(Strict):
+class GatherSpec(Strict):
+    """What ``mine`` and ``siphon`` share: fill the hold at ``waypoint``, sell at ``sell_market``."""
+
     waypoint: str = Field(min_length=1)
     sell_market: str = Field(min_length=1)
     keep: list[str] = []  # empty = keep everything
     jettison_others: bool = True
     unload_at_cargo_fraction: float = Field(0.9, gt=0.0, le=1.0)
     refuel_below_fraction: float = Field(0.5, ge=0.0, le=1.0)
+    contract: ContractSpec | None = None
+
+
+class MineSpec(GatherSpec):
+    """Mine an asteroid. Needs a mining laser mount."""
+
     # Mine with the best stored survey for the waypoint, whichever ship made it.
     use_surveys: bool = True
     # Only use a survey when at least this share of its deposits are wanted goods.
     min_survey_match: float = Field(0.5, ge=0.0, le=1.0)
-    contract: ContractSpec | None = None
+
+
+class SiphonSpec(GatherSpec):
+    """Siphon a gas giant. Needs a gas siphon mount and a gas processor module.
+
+    ``sell_market`` is the refinery: any market that buys the gas. The game has
+    no refinery waypoint type.
+    """
 
 
 class ShipOrdersSpec(Strict):
-    """``survey`` and ``mine`` are independent: set either one, or both."""
+    """What one ship does: ``survey``, ``mine``, both of those, or ``siphon``."""
 
     ship_symbol: str = Field(min_length=1)
     paused: bool = False
@@ -70,11 +85,18 @@ class ShipOrdersSpec(Strict):
     flight_mode: Literal["CRUISE", "BURN", "DRIFT", "STEALTH"] = "CRUISE"
     survey: SurveySpec | None = None
     mine: MineSpec | None = None
+    siphon: SiphonSpec | None = None
 
     @model_validator(mode="after")
     def _check_work(self) -> ShipOrdersSpec:
+        if self.siphon is not None:
+            # Asteroids and gas giants are different places, and surveys only
+            # apply to mining, so one ship does one or the other.
+            if self.survey is not None or self.mine is not None:
+                raise ValueError("spec.siphon cannot be combined with spec.survey or spec.mine; use a separate ship")
+            return self
         if self.survey is None and self.mine is None:
-            raise ValueError("set spec.survey, spec.mine or both")
+            raise ValueError("set spec.survey, spec.mine or both, or spec.siphon")
         if self.survey is not None:
             if self.mine is None:
                 if not self.survey.waypoint:
@@ -87,13 +109,19 @@ class ShipOrdersSpec(Strict):
 
     @property
     def roles(self) -> str:
-        """``survey``, ``mine`` or ``survey+mine``, for logs and status."""
-        return "+".join(name for name, part in (("survey", self.survey), ("mine", self.mine)) if part is not None)
+        """``survey``, ``mine``, ``survey+mine`` or ``siphon``, for logs and status."""
+        parts = (("survey", self.survey), ("mine", self.mine), ("siphon", self.siphon))
+        return "+".join(name for name, part in parts if part is not None)
+
+    @property
+    def gather(self) -> MineSpec | SiphonSpec | None:
+        """The part that fills the hold and sells it, or None for a survey-only ship."""
+        return self.mine or self.siphon
 
     @property
     def work_waypoint(self) -> str:
-        if self.mine is not None:
-            return self.mine.waypoint
+        if self.gather is not None:
+            return self.gather.waypoint
         assert self.survey is not None and self.survey.waypoint
         return self.survey.waypoint
 

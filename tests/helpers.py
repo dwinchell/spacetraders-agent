@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from spacetraders_agent.api.models import Cargo, CargoItem, Contract, Fuel, Market
 from spacetraders_agent.behaviors.miner import ShipFacts
-from spacetraders_agent.orders.models import API_VERSION, MineSpec, ShipOrders, ShipOrdersSpec, SurveySpec
+from spacetraders_agent.orders.models import API_VERSION, MineSpec, ShipOrders, ShipOrdersSpec, SiphonSpec, SurveySpec
 
 FIELD = "X1-AB12-B7"
 MARKET = "X1-AB12-B6"
 DROP = "X1-AB12-H1"
+GAS_GIANT = "X1-AB12-C40"
+REFINERY = "X1-AB12-F50"
 
 
 def facts(
@@ -18,6 +20,7 @@ def facts(
     capacity=30,
     fuel=(400, 400),
     mounts=("MOUNT_MINING_LASER_I",),
+    modules=(),
     flight_mode="CRUISE",
     cooldown_ready_at=0.0,
 ):
@@ -34,6 +37,7 @@ def facts(
         fuel=Fuel(current=fuel[0], capacity=fuel[1]),
         cooldown_ready_at=cooldown_ready_at,
         mounts=frozenset(mounts),
+        modules=frozenset(modules),
     )
 
 
@@ -41,6 +45,12 @@ def spec(**overrides):
     base = {"waypoint": FIELD, "sell_market": MARKET, "keep": ["IRON_ORE", "COPPER_ORE"]}
     base.update(overrides)
     return MineSpec(**base)
+
+
+def siphon_spec(**overrides):
+    base = {"waypoint": GAS_GIANT, "sell_market": REFINERY, "keep": ["HYDROCARBON"]}
+    base.update(overrides)
+    return SiphonSpec(**base)
 
 
 def ship_spec(mine=None, survey=None, **overrides):
@@ -52,7 +62,7 @@ def survey_spec(**overrides):
     return SurveySpec(**overrides)
 
 
-def orders(mine=True, survey=None, **mine_overrides):
+def orders(mine=True, survey=None, siphon=None, **mine_overrides):
     """ShipOrders for SHIP-1. ``mine=False`` leaves out the mine part."""
     body = {"shipSymbol": "SHIP-1"}
     if mine:
@@ -61,6 +71,8 @@ def orders(mine=True, survey=None, **mine_overrides):
         body["mine"] = part
     if survey is not None:
         body["survey"] = survey
+    if siphon is not None:
+        body["siphon"] = siphon
     return ShipOrders.model_validate(
         {"apiVersion": API_VERSION, "kind": "ShipOrders", "metadata": {"name": "ship-1"}, "spec": body}
     )

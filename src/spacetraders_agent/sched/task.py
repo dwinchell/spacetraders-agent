@@ -13,7 +13,7 @@ class Priority(IntEnum):
 
     CRITICAL = 0  # out of fuel, about to miss a deadline
     CONTRACTS = 10
-    REVENUE = 20  # extract, sell, navigate for a miner
+    REVENUE = 20  # extract, sell, navigate for a miner or siphoner
     SCOUTING = 30
 
 

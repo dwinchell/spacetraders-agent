@@ -65,6 +65,10 @@ class Mount(ApiModel):
     symbol: str
 
 
+class Module(ApiModel):
+    symbol: str
+
+
 class Ship(ApiModel):
     symbol: str
     nav: Nav
@@ -72,6 +76,7 @@ class Ship(ApiModel):
     fuel: Fuel
     cooldown: Cooldown | None = None
     mounts: list[Mount] = []
+    modules: list[Module] = []
 
 
 class MarketTradeGood(ApiModel):

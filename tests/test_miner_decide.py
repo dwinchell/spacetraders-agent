@@ -1,4 +1,17 @@
-from helpers import DROP, FIELD, MARKET, contract, facts, market, ship_spec, spec, survey_spec
+from helpers import (
+    DROP,
+    FIELD,
+    GAS_GIANT,
+    MARKET,
+    REFINERY,
+    contract,
+    facts,
+    market,
+    ship_spec,
+    siphon_spec,
+    spec,
+    survey_spec,
+)
 
 from spacetraders_agent.behaviors.miner import Phase, VisitState, decide
 
@@ -246,3 +259,73 @@ def test_survey_only_rests_when_enough_surveys_are_on_hand():
     step = survey_only(facts(mounts=("MOUNT_SURVEYOR_I",)), active=10, max_active=10)
     assert step.action == "idle"
     assert step.phase == Phase.IDLE
+
+
+# -- siphon --------------------------------------------------------------------
+
+
+def siphoner(waypoint=GAS_GIANT, **overrides):
+    parts = {"mounts": ("MOUNT_GAS_SIPHON_I",), "modules": ("MODULE_GAS_PROCESSOR_I",), **overrides}
+    return facts(waypoint=waypoint, **parts)
+
+
+def siphon(f, visit=None, c=None, **overrides):
+    if c is not None:
+        overrides["contract"] = {"contract_id": c.id}
+    orders = ship_spec(siphon=siphon_spec(**overrides))
+    return decide(f, orders, visit or VisitState(), None, 0, c, "CRUISE")
+
+
+def test_siphon_goes_to_the_gas_giant():
+    step = siphon(siphoner(waypoint=REFINERY))
+    assert step.action == "navigate"
+    assert step.args == {"waypoint": GAS_GIANT}
+    assert step.phase == Phase.GO_TO_GAS_GIANT
+
+
+def test_siphons_after_cooldown():
+    step = siphon(siphoner(cooldown_ready_at=42.0))
+    assert step.action == "siphon"
+    assert step.not_before == 42.0
+    assert step.phase == Phase.SIPHON
+
+
+def test_siphon_leaves_the_dock_first():
+    assert siphon(siphoner(status="DOCKED")).action == "orbit"
+
+
+def test_siphon_halts_without_the_right_parts():
+    step = siphon(siphoner(mounts=("MOUNT_MINING_LASER_I",)))
+    assert step.action == "halt" and "gas siphon mount" in step.reason
+    step = siphon(siphoner(modules=()))
+    assert step.action == "halt" and "gas processor module" in step.reason
+
+
+def test_siphon_drops_gases_the_orders_do_not_keep():
+    step = siphon(siphoner(cargo={"HYDROCARBON": 5, "LIQUID_NITROGEN": 3}))
+    assert step.action == "jettison"
+    assert step.args == {"symbol": "LIQUID_NITROGEN", "units": 3}
+
+
+def test_full_siphoner_heads_to_the_refinery():
+    step = siphon(siphoner(cargo={"HYDROCARBON": 27}))
+    assert step.action == "navigate"
+    assert step.args == {"waypoint": REFINERY}
+    assert step.phase == Phase.GO_TO_MARKET
+
+
+def test_siphoner_sells_at_the_refinery_then_refuels():
+    visit = VisitState(market=market({"HYDROCARBON": 20, "FUEL": 100}))
+    step = siphon(siphoner(waypoint=REFINERY, status="DOCKED", cargo={"HYDROCARBON": 27}), visit=visit)
+    assert step.action == "sell"
+    assert step.args == {"symbol": "HYDROCARBON", "units": 20}
+    step = siphon(siphoner(waypoint=REFINERY, status="DOCKED", fuel=(100, 400)), visit=visit)
+    assert step.action == "refuel"
+
+
+def test_siphoner_delivers_contract_gas_first():
+    c = contract(good="LIQUID_HYDROGEN")
+    step = siphon(siphoner(cargo={"HYDROCARBON": 17, "LIQUID_HYDROGEN": 10}), c=c)
+    assert step.action == "navigate"
+    assert step.args == {"waypoint": DROP}
+    assert step.phase == Phase.GO_TO_DELIVERY
