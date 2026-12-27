@@ -27,10 +27,11 @@ from spacetraders_agent.api.errors import (
     TaskExpired,
     TransportError,
 )
-from spacetraders_agent.api.models import Cargo, Cooldown, Fuel, Market, Nav, Ship
+from spacetraders_agent.api.models import Cargo, Cooldown, Fuel, Market, Nav, Ship, Shipyard
 from spacetraders_agent.orders.models import ShipOrders, ShipOrdersSpec
 from spacetraders_agent.prices import PriceCache
 from spacetraders_agent.sched.task import PRIORITY_BY_CLASS, Priority, Task
+from spacetraders_agent.shipyards import ShipyardCache
 
 log = logging.getLogger(__name__)
 
@@ -224,6 +225,7 @@ class ShipBehavior:
         self.store = store
         # Shared by every ship: whoever is at a market fills in its prices.
         self.prices = prices if prices is not None else PriceCache(store.connection)
+        self.shipyards = ShipyardCache(store.connection)
         self.clock = clock
         self.wall_clock = wall_clock
         self.error_backoff = error_backoff
@@ -326,6 +328,12 @@ class ShipBehavior:
         if step.action == "get_market":
             assert self.facts is not None
             return endpoints.get_market(s, self.facts.waypoint, p)
+        if step.action == "get_shipyard":
+            assert self.facts is not None
+            return endpoints.get_shipyard(s, self.facts.waypoint, p)
+        if step.action == "get_waypoint":
+            assert self.facts is not None
+            return endpoints.get_waypoint(s, self.facts.waypoint, p)
         raise ValueError(f"unknown step action {step.action!r}")
 
     async def _perform(self, step: Step) -> None:
@@ -350,6 +358,13 @@ class ShipBehavior:
             self.visit.market = market
             self.prices.record(market, self.wall_clock(), self.symbol)
             return f"at {facts.waypoint}: {len(market.trade_goods)} goods listed"
+        if action == "get_shipyard":
+            yard = Shipyard.model_validate(data)
+            self.shipyards.record(yard, self.wall_clock(), self.symbol)
+            ships = ", ".join(f"{s.type} {s.purchase_price}" for s in sorted(yard.ships, key=lambda s: s.purchase_price))
+            return f"at {facts.waypoint}: {ships or 'no prices'}"
+        if action == "get_waypoint":
+            return f"at {facts.waypoint}"
         if action == "refuel":
             self.flight_mode_override = None
             tx = data.get("transaction") or {}

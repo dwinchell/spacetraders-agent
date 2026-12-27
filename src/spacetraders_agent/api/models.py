@@ -102,6 +102,37 @@ class Market(ApiModel):
     trade_goods: list[MarketTradeGood] = []
 
 
+class ShipTypeRef(ApiModel):
+    type: str
+
+
+class ShipyardShip(ApiModel):
+    type: str
+    supply: str
+    purchase_price: int
+
+
+class Shipyard(ApiModel):
+    """``ship_types`` is always visible; ``ships`` with their prices only while a ship of ours is there."""
+
+    symbol: str
+    ship_types: list[ShipTypeRef] = []
+    ships: list[ShipyardShip] = []
+
+
+class WaypointTrait(ApiModel):
+    symbol: str
+
+
+class Waypoint(ApiModel):
+    symbol: str
+    type: str
+    traits: list[WaypointTrait] = []
+
+    def has_trait(self, symbol: str) -> bool:
+        return any(t.symbol == symbol for t in self.traits)
+
+
 class Player(ApiModel):
     """Our SpaceTraders account (the API calls it an "agent"; this project keeps that word for the AI agent)."""
 

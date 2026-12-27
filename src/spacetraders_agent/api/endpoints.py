@@ -121,6 +121,27 @@ def get_market(ship: str, waypoint: str, priority: Priority) -> Task:
     )
 
 
+def get_shipyard(ship: str, waypoint: str, priority: Priority) -> Task:
+    # Like a market: readable from anywhere, but prices need one of our ships there.
+    return Task(
+        ship=ship,
+        op="get_shipyard",
+        method="GET",
+        path=f"/systems/{system_of(waypoint)}/waypoints/{waypoint}/shipyard",
+        priority=priority,
+    )
+
+
+def get_waypoint(ship: str, waypoint: str, priority: Priority) -> Task:
+    return Task(
+        ship=ship,
+        op="get_waypoint",
+        method="GET",
+        path=f"/systems/{system_of(waypoint)}/waypoints/{waypoint}",
+        priority=priority,
+    )
+
+
 # -- contracts -------------------------------------------------------------
 
 

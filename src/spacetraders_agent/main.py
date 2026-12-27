@@ -5,6 +5,7 @@
     spacetraders-agent status
     spacetraders-agent surveys [--waypoint X1-AB12-B7] [--all]
     spacetraders-agent prices [--waypoint X1-AB12-A1] [--good IRON]
+    spacetraders-agent shipyards [--waypoint X1-AB12-A2] [--type SHIP_PROBE]
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from spacetraders_agent.logging_setup import setup_logging
 from spacetraders_agent.orders.source import FileOrdersSource
 from spacetraders_agent.prices import PriceCache
 from spacetraders_agent.sched.scheduler import Scheduler
+from spacetraders_agent.shipyards import ShipyardCache
 from spacetraders_agent.state.store import Store
 from spacetraders_agent.surveys import SurveyStore, deposit_counts
 
@@ -112,6 +114,30 @@ def cmd_prices(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_shipyards(args: argparse.Namespace) -> int:
+    store = Store(args.db)
+    shown = 0
+    for view in ShipyardCache(store.connection).views(datetime.now(timezone.utc)):
+        if args.waypoint and view.waypoint != args.waypoint:
+            continue
+        unpriced = sorted(view.types - set(view.prices))
+        for ship_type in [*view.prices, *unpriced]:  # cheapest first, then those with no known price
+            if args.type and ship_type != args.type:
+                continue
+            shown += 1
+            line = f"{view.waypoint:<14} {ship_type:<24} "
+            if ship_type in view.prices and view.age is not None:
+                p = view.prices[ship_type]
+                line += f"{p.price:>9} cr  {p.supply:<9} {view.age / 60:.0f} min ago by {view.priced_by or '?'}"
+            else:
+                line += "price not seen"
+            print(line)
+    if not shown:
+        print("no shipyards stored")
+    store.close()
+    return 0
+
+
 async def preflight(scheduler: Scheduler, store: Store) -> None:
     try:
         status = await scheduler.submit(endpoints.get_status())
@@ -124,6 +150,7 @@ async def preflight(scheduler: Scheduler, store: Store) -> None:
         # The new game has new markets and an empty fleet.
         PriceCache(store.connection).clear()
         CostBook(store.connection).clear()
+        ShipyardCache(store.connection).clear()
     if reset_date:
         store.set_meta("reset_date", reset_date)
     next_reset = (status.get("serverResets") or {}).get("next")
@@ -216,6 +243,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_prices.add_argument("--waypoint", help="only this market")
     p_prices.add_argument("--good", help="only this good, such as IRON")
     p_prices.set_defaults(func=cmd_prices)
+
+    p_yards = sub.add_parser("shipyards", help="list the last known ship prices, seen by any ship")
+    p_yards.add_argument("--db", type=Path, default=DEFAULT_DB)
+    p_yards.add_argument("--waypoint", help="only this shipyard")
+    p_yards.add_argument("--type", help="only this ship type, such as SHIP_PROBE")
+    p_yards.set_defaults(func=cmd_shipyards)
 
     p_run = sub.add_parser("run", help="run the bot")
     p_run.add_argument("--orders", type=Path, default=Path("orders"))
