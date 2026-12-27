@@ -1,10 +1,16 @@
-from helpers import DROP, FIELD, MARKET, contract, facts, market, spec
+from helpers import DROP, FIELD, MARKET, contract, facts, market, ship_spec, spec, survey_spec
 
 from spacetraders_agent.behaviors.miner import Phase, VisitState, decide
 
+SURVEYOR = ("MOUNT_MINING_LASER_I", "MOUNT_SURVEYOR_I")
 
-def d(f, s=None, visit=None, survey=None, c=None, fulfill=True, mode="CRUISE"):
-    return decide(f, s or spec(), visit or VisitState(), survey, c, fulfill, mode)
+
+def d(f, s=None, visit=None, survey=None, c=None, fulfill=True, mode="CRUISE", surveying=None, active=0):
+    mine = s or spec()
+    if c is not None:
+        contract_part = {"contract_id": c.id, "fulfill_when_complete": fulfill}
+        mine = spec(**{**mine.model_dump(exclude={"contract"}), "contract": contract_part})
+    return decide(f, ship_spec(mine=mine, survey=surveying), visit or VisitState(), survey, active, c, mode)
 
 
 # -- at the asteroid ---------------------------------------------------------
@@ -21,14 +27,26 @@ def test_extracts_after_cooldown():
     assert step.phase == Phase.EXTRACT
 
 
-def test_surveys_when_it_has_a_surveyor_and_no_survey():
-    step = d(facts(mounts=("MOUNT_MINING_LASER_I", "MOUNT_SURVEYOR_I")))
+def test_surveys_when_ordered_to_and_no_survey_fits():
+    step = d(facts(mounts=SURVEYOR), surveying=survey_spec())
     assert step.action == "survey"
+    assert step.phase == Phase.SURVEY
 
 
-def test_survey_off_means_plain_extract():
-    step = d(facts(mounts=("MOUNT_MINING_LASER_I", "MOUNT_SURVEYOR_I")), s=spec(survey={"mode": "off"}))
+def test_mine_only_never_surveys_even_with_a_surveyor():
+    step = d(facts(mounts=SURVEYOR))
     assert step.action == "extract"
+
+
+def test_survey_and_mine_extracts_when_the_store_is_full():
+    step = d(facts(mounts=SURVEYOR), surveying=survey_spec(max_active_surveys=3), active=3)
+    assert step.action == "extract"
+
+
+def test_survey_order_without_surveyor_halts():
+    step = d(facts(), surveying=survey_spec())
+    assert step.action == "halt"
+    assert "surveyor" in step.reason
 
 
 def test_uses_a_cached_survey():
@@ -196,3 +214,35 @@ def test_delivery_at_the_sell_market_happens_before_selling():
     f = facts(waypoint=MARKET, status="DOCKED", cargo={"COPPER_ORE": 10, "IRON_ORE": 17})
     step = d(f, visit=visit, c=c)
     assert step.action == "deliver"
+
+
+# -- survey only ---------------------------------------------------------------
+
+
+def survey_only(f, active=0, max_active=10):
+    orders = ship_spec(survey=survey_spec(waypoint=FIELD, max_active_surveys=max_active))
+    return decide(f, orders, VisitState(), None, active, None, "CRUISE")
+
+
+def test_survey_only_goes_to_its_asteroid():
+    step = survey_only(facts(waypoint=MARKET, mounts=("MOUNT_SURVEYOR_I",)))
+    assert step.action == "navigate"
+    assert step.args == {"waypoint": FIELD}
+    assert step.phase == Phase.GO_TO_ASTEROID
+
+
+def test_survey_only_surveys_after_cooldown_without_a_mining_laser():
+    step = survey_only(facts(mounts=("MOUNT_SURVEYOR_I",), cooldown_ready_at=12.0))
+    assert step.action == "survey"
+    assert step.not_before == 12.0
+
+
+def test_survey_only_never_extracts_or_sells():
+    step = survey_only(facts(mounts=SURVEYOR, cargo={"IRON_ORE": 30}))
+    assert step.action == "survey"
+
+
+def test_survey_only_rests_when_enough_surveys_are_on_hand():
+    step = survey_only(facts(mounts=("MOUNT_SURVEYOR_I",)), active=10, max_active=10)
+    assert step.action == "idle"
+    assert step.phase == Phase.IDLE

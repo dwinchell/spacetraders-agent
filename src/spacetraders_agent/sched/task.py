@@ -29,7 +29,7 @@ class Task:
     """One API call plus when it may run and how much it matters.
 
     ``ship`` groups tasks for the one-outstanding-task-per-ship rule; use
-    ``None`` for calls that do not belong to a ship (status, agent).
+    ``None`` for calls that do not belong to a ship (status, player).
     Times are ``time.monotonic()`` seconds.
     """
 

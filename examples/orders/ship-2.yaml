@@ -1,0 +1,13 @@
+# Survey only: park at the asteroid and keep the shared survey store topped up
+# for the ships that mine there. Needs a surveyor mount, not a mining laser.
+apiVersion: fleet.spacetraders-agent.local/v1alpha1
+kind: ShipOrders
+metadata:
+  name: callsign-2
+  labels:
+    role: surveyor
+spec:
+  shipSymbol: CALLSIGN-2
+  survey:
+    waypoint: X1-AB12-B7
+    maxActiveSurveys: 10

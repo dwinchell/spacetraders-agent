@@ -29,8 +29,15 @@ class Strict(BaseModel):
 
 
 class SurveySpec(Strict):
-    mode: Literal["auto", "off"] = "auto"
-    min_wanted_fraction: float = Field(0.5, ge=0.0, le=1.0)
+    """Survey an asteroid and add the results to the shared survey store.
+
+    Any ship whose ``mine`` orders name the same waypoint can mine with them.
+    """
+
+    waypoint: str | None = None  # defaults to mine.waypoint when both are set
+    # Stop surveying while this many unexpired surveys exist for the waypoint,
+    # so a survey-only ship does not spend requests on surveys nobody uses.
+    max_active_surveys: int = Field(10, ge=1)
 
 
 class ContractSpec(Strict):
@@ -40,30 +47,55 @@ class ContractSpec(Strict):
     fulfill_when_complete: bool = True
 
 
-class MinerSpec(Strict):
-    extract_waypoint: str = Field(min_length=1)
+class MineSpec(Strict):
+    waypoint: str = Field(min_length=1)
     sell_market: str = Field(min_length=1)
     keep: list[str] = []  # empty = keep everything
     jettison_others: bool = True
     unload_at_cargo_fraction: float = Field(0.9, gt=0.0, le=1.0)
-    flight_mode: Literal["CRUISE", "BURN", "DRIFT", "STEALTH"] = "CRUISE"
     refuel_below_fraction: float = Field(0.5, ge=0.0, le=1.0)
-    survey: SurveySpec = SurveySpec()
+    # Mine with the best stored survey for the waypoint, whichever ship made it.
+    use_surveys: bool = True
+    # Only use a survey when at least this share of its deposits are wanted goods.
+    min_survey_match: float = Field(0.5, ge=0.0, le=1.0)
     contract: ContractSpec | None = None
 
 
 class ShipOrdersSpec(Strict):
+    """``survey`` and ``mine`` are independent: set either one, or both."""
+
     ship_symbol: str = Field(min_length=1)
     paused: bool = False
     priority_class: Literal["contracts", "revenue", "scouting"] = "revenue"
-    behavior: Literal["miner"] = "miner"
-    miner: MinerSpec | None = None
+    flight_mode: Literal["CRUISE", "BURN", "DRIFT", "STEALTH"] = "CRUISE"
+    survey: SurveySpec | None = None
+    mine: MineSpec | None = None
 
     @model_validator(mode="after")
-    def _behavior_has_config(self) -> ShipOrdersSpec:
-        if self.behavior == "miner" and self.miner is None:
-            raise ValueError("spec.miner is required when spec.behavior is 'miner'")
+    def _check_work(self) -> ShipOrdersSpec:
+        if self.survey is None and self.mine is None:
+            raise ValueError("set spec.survey, spec.mine or both")
+        if self.survey is not None:
+            if self.mine is None:
+                if not self.survey.waypoint:
+                    raise ValueError("spec.survey.waypoint is required when spec.mine is not set")
+            elif self.survey.waypoint is None:
+                self.survey.waypoint = self.mine.waypoint
+            elif self.survey.waypoint != self.mine.waypoint:
+                raise ValueError("spec.survey.waypoint must match spec.mine.waypoint when both are set")
         return self
+
+    @property
+    def roles(self) -> str:
+        """``survey``, ``mine`` or ``survey+mine``, for logs and status."""
+        return "+".join(name for name, part in (("survey", self.survey), ("mine", self.mine)) if part is not None)
+
+    @property
+    def work_waypoint(self) -> str:
+        if self.mine is not None:
+            return self.mine.waypoint
+        assert self.survey is not None and self.survey.waypoint
+        return self.survey.waypoint
 
 
 class Metadata(BaseModel):

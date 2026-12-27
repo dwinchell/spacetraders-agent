@@ -68,8 +68,8 @@ class Fleet:
             self._start(ship, orders, spec_hash)
 
     def _start(self, ship: str, orders: ShipOrders, spec_hash: str) -> None:
-        log.info("starting %s behavior for %s (generation %s)", orders.spec.behavior, ship, spec_hash)
-        task = asyncio.create_task(self._supervise(orders), name=f"{orders.spec.behavior}-{ship}")
+        log.info("starting %s for %s (generation %s)", orders.spec.roles, ship, spec_hash)
+        task = asyncio.create_task(self._supervise(orders), name=f"{orders.spec.roles}-{ship}")
         self._running[ship] = (spec_hash, task)
 
     async def _supervise(self, orders: ShipOrders) -> None:

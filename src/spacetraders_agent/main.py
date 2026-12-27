@@ -3,6 +3,7 @@
     spacetraders-agent validate --orders ./orders
     spacetraders-agent run --orders ./orders
     spacetraders-agent status
+    spacetraders-agent surveys [--waypoint X1-AB12-B7] [--all]
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from spacetraders_agent.logging_setup import setup_logging
 from spacetraders_agent.orders.source import FileOrdersSource
 from spacetraders_agent.sched.scheduler import Scheduler
 from spacetraders_agent.state.store import Store
-from spacetraders_agent.surveys import SurveyCache
+from spacetraders_agent.surveys import SurveyStore, deposit_counts
 
 log = logging.getLogger("spacetraders_agent")
 
@@ -41,7 +42,7 @@ def load_token(token_file: Path) -> str:
         return token
     if not token_file.exists():
         raise SystemExit(
-            f"No agent token. Put it in {token_file} (chmod 600) or set {TOKEN_ENV}."
+            f"No SpaceTraders token. Put it in {token_file} (chmod 600) or set {TOKEN_ENV}."
         )
     mode = token_file.stat().st_mode
     if mode & (stat.S_IRWXG | stat.S_IRWXO):
@@ -57,7 +58,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
     for name, problem in sorted(result.errors.items()):
         print(f"INVALID {name}: {problem}")
     for ship, orders in sorted(result.orders.items()):
-        state = "paused" if orders.spec.paused else orders.spec.behavior
+        state = "paused" if orders.spec.paused else orders.spec.roles
         print(f"ok      {orders.metadata.name}: {ship} ({state}, generation {orders.spec_hash()})")
     if not result.orders and not result.errors:
         print(f"no orders files found in {args.orders}")
@@ -67,6 +68,22 @@ def cmd_validate(args: argparse.Namespace) -> int:
 def cmd_status(args: argparse.Namespace) -> int:
     store = Store(args.db)
     print(json.dumps(store.all_status(), indent=2))
+    store.close()
+    return 0
+
+
+def cmd_surveys(args: argparse.Namespace) -> int:
+    store = Store(args.db)
+    surveys = SurveyStore(store.connection)
+    rows = surveys.entries(args.waypoint, include_retired=args.all)
+    if not rows:
+        print("no surveys stored" if args.all else "no usable surveys (use --all to include used-up ones)")
+    for s in rows:
+        deposits = ", ".join(f"{sym} {n}" for sym, n in deposit_counts(s.raw).most_common())
+        print(
+            f"{s.signature[:8]}  {s.waypoint:<12} {s.size:<8} {s.status:<9} expires {s.expiration:%m-%d %H:%M}Z"
+            f"  by {s.surveyed_by or '?':<12} used {s.uses}x for {s.units_mined} units  [{deposits}]"
+        )
     store.close()
     return 0
 
@@ -84,16 +101,16 @@ async def preflight(scheduler: Scheduler, store: Store) -> None:
         store.set_meta("reset_date", reset_date)
     next_reset = (status.get("serverResets") or {}).get("next")
     try:
-        agent = await scheduler.submit(endpoints.get_agent())
+        player = await scheduler.submit(endpoints.get_player())
     except AuthError as exc:
         raise SystemExit(
-            f"The token was refused ({exc.message}). After a server reset, register a new agent and update the token."
+            f"The token was refused ({exc.message}). After a server reset, register again on the SpaceTraders dashboard and update the token."
         ) from exc
     log.info(
-        "agent %s has %s credits and %s ships; next server reset %s",
-        agent.get("symbol"),
-        agent.get("credits"),
-        agent.get("shipCount"),
+        "player %s has %s credits and %s ships; next server reset %s",
+        player.get("symbol"),
+        player.get("credits"),
+        player.get("shipCount"),
         next_reset,
     )
 
@@ -114,7 +131,8 @@ async def run_bot(args: argparse.Namespace) -> int:
     transport = HttpTransport(token, base_url=args.base_url)
     store = Store(args.db)
     scheduler = Scheduler(transport, max_in_flight=args.max_in_flight)
-    fleet = Fleet(FileOrdersSource(args.orders, poll_interval=args.poll_interval), scheduler, store, SurveyCache())
+    surveys = SurveyStore(store.connection)
+    fleet = Fleet(FileOrdersSource(args.orders, poll_interval=args.poll_interval), scheduler, store, surveys)
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -158,6 +176,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_status = sub.add_parser("status", help="print each ship's last recorded status")
     p_status.add_argument("--db", type=Path, default=DEFAULT_DB)
     p_status.set_defaults(func=cmd_status)
+
+    p_surveys = sub.add_parser("surveys", help="list stored surveys and how much they have yielded")
+    p_surveys.add_argument("--db", type=Path, default=DEFAULT_DB)
+    p_surveys.add_argument("--waypoint", help="only this asteroid")
+    p_surveys.add_argument("--all", action="store_true", help="include expired, exhausted and rejected surveys")
+    p_surveys.set_defaults(func=cmd_surveys)
 
     p_run = sub.add_parser("run", help="run the bot")
     p_run.add_argument("--orders", type=Path, default=Path("orders"))

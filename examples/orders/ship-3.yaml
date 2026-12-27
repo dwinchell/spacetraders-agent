@@ -1,0 +1,13 @@
+# Mine only, using surveys that other ships stored for this asteroid.
+apiVersion: fleet.spacetraders-agent.local/v1alpha1
+kind: ShipOrders
+metadata:
+  name: callsign-3
+  labels:
+    role: miner
+spec:
+  shipSymbol: CALLSIGN-3
+  mine:
+    waypoint: X1-AB12-B7
+    sellMarket: X1-AB12-B6
+    keep: [IRON_ORE, COPPER_ORE, ALUMINUM_ORE]

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from spacetraders_agent.api.models import Cargo, CargoItem, Contract, Fuel, Market
 from spacetraders_agent.behaviors.miner import ShipFacts
-from spacetraders_agent.orders.models import API_VERSION, MinerSpec, ShipOrders
+from spacetraders_agent.orders.models import API_VERSION, MineSpec, ShipOrders, ShipOrdersSpec, SurveySpec
 
 FIELD = "X1-AB12-B7"
 MARKET = "X1-AB12-B6"
@@ -23,7 +23,7 @@ def facts(
 ):
     items = [CargoItem(symbol=s, units=u) for s, u in (cargo or {}).items()]
     return ShipFacts(
-        symbol="AGENT-1",
+        symbol="SHIP-1",
         system="X1-AB12",
         waypoint=waypoint,
         nav_status=status,
@@ -38,21 +38,31 @@ def facts(
 
 
 def spec(**overrides):
-    base = {"extract_waypoint": FIELD, "sell_market": MARKET, "keep": ["IRON_ORE", "COPPER_ORE"]}
+    base = {"waypoint": FIELD, "sell_market": MARKET, "keep": ["IRON_ORE", "COPPER_ORE"]}
     base.update(overrides)
-    return MinerSpec(**base)
+    return MineSpec(**base)
 
 
-def orders(**miner_overrides):
-    miner = {"extractWaypoint": FIELD, "sellMarket": MARKET, "keep": ["IRON_ORE"]}
-    miner.update(miner_overrides)
+def ship_spec(mine=None, survey=None, **overrides):
+    """ShipOrdersSpec with the given mine and survey parts (mine defaults to spec())."""
+    return ShipOrdersSpec(ship_symbol="SHIP-1", mine=mine, survey=survey, **overrides)
+
+
+def survey_spec(**overrides):
+    return SurveySpec(**overrides)
+
+
+def orders(mine=True, survey=None, **mine_overrides):
+    """ShipOrders for SHIP-1. ``mine=False`` leaves out the mine part."""
+    body = {"shipSymbol": "SHIP-1"}
+    if mine:
+        part = {"waypoint": FIELD, "sellMarket": MARKET, "keep": ["IRON_ORE"]}
+        part.update(mine_overrides)
+        body["mine"] = part
+    if survey is not None:
+        body["survey"] = survey
     return ShipOrders.model_validate(
-        {
-            "apiVersion": API_VERSION,
-            "kind": "ShipOrders",
-            "metadata": {"name": "agent-1"},
-            "spec": {"shipSymbol": "AGENT-1", "miner": miner},
-        }
+        {"apiVersion": API_VERSION, "kind": "ShipOrders", "metadata": {"name": "ship-1"}, "spec": body}
     )
 
 

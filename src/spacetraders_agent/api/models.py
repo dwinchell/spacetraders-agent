@@ -88,7 +88,9 @@ class Market(ApiModel):
     trade_goods: list[MarketTradeGood] = []
 
 
-class Agent(ApiModel):
+class Player(ApiModel):
+    """Our SpaceTraders account (the API calls it an "agent"; this project keeps that word for the AI agent)."""
+
     symbol: str
     credits: int
     ship_count: int = 0
