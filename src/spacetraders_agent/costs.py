@@ -68,13 +68,19 @@ class CostBook:
                 (units, total, ship, symbol),
             )
 
-    def reconcile(self, ship: str, cargo: Cargo) -> None:
-        """Make the books match the hold: after a sale, a resync or a restart."""
+    def reconcile(self, ship: str, cargo: Cargo) -> int:
+        """Make the books match the hold: after a sale, a resync or a restart.
+
+        Returns the credits spent on purchases that turned out to have gone
+        through although their answer never arrived.
+        """
+        recovered = 0
         with self._db:
             for r in self._db.execute("SELECT * FROM cargo_costs WHERE ship = ?", (ship,)).fetchall():
                 units, total, held = r["units"], r["total_cost"], cargo.units_of(r["symbol"])
                 arrived = max(0, min(held - units, r["pending_units"]))
                 units, total = units + arrived, total + arrived * r["pending_price"]
+                recovered += arrived * r["pending_price"]
                 if held < units:
                     total, units = total * held / units, held
                 if units == 0:
@@ -85,6 +91,7 @@ class CostBook:
                         " WHERE ship = ? AND symbol = ?",
                         (units, total, ship, r["symbol"]),
                     )
+        return recovered
 
     def clear(self) -> None:
         """Forget everything, for a server reset."""

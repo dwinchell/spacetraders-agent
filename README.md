@@ -17,6 +17,8 @@ This first version has:
   within limits on margin, buy price and sell price.
 - **Park behavior:** a ship can fly to a waypoint and stay there, to keep a market's or shipyard's prices in view
   or to wait for its next orders.
+- **Contract behavior:** a ship can buy the goods a contract asks for, deliver them over as many trips as it takes,
+  and complete the contract, within a spending cap. Several ships can share one contract.
 - **Shared price cache:** every ship at a market records its prices, and merchants use them to decide what to
   buy. Ship prices at shipyards are kept the same way.
 - **Scheduler:** the only code that calls the API. A delay heap holds tasks until their cooldown or arrival
@@ -37,8 +39,8 @@ orders/*.yaml --> FileOrdersSource --> Fleet supervisor --> one behavior per shi
 - Each ship has at most one task queued or in flight; a behavior awaits the result before deciding again.
 - A behavior keeps the ship's state from API responses (nav, cargo, fuel, cooldown), so it rarely spends a
   request just to look.
-- `decide()` in each of `behaviors/miner.py`, `merchant.py` and `parked.py` is a pure function of the ship's facts
-  and its orders. A restart, a crash or an orders change is just a resync followed by `decide()`.
+- `decide()` in each of `behaviors/miner.py`, `merchant.py`, `parked.py` and `contractor.py` is a pure function of
+  the ship's facts and its orders. A restart, a crash or an orders change is just a resync followed by `decide()`.
 - Waits use durations the server reports, measured on a monotonic clock, because the WSL clock can drift
   after Windows sleeps.
 
@@ -46,8 +48,9 @@ orders/*.yaml --> FileOrdersSource --> Fleet supervisor --> one behavior per shi
 
 `survey` and `mine` are independent fields: set either one, or both. A ship that siphons gas has a `siphon`
 field instead (see [Siphoning gas](#siphoning-gas)), a merchant has a `trade` field (see
-[Trading between markets](#trading-between-markets)), and a ship that should go somewhere and stay there has a
-`park` field (see [Parking a ship](#parking-a-ship)).
+[Trading between markets](#trading-between-markets)), a ship that should go somewhere and stay there has a
+`park` field (see [Parking a ship](#parking-a-ship)), and one that buys goods for a contract has a `contract` field
+(see [Buying for a contract](#buying-for-a-contract)).
 
 ```yaml
 apiVersion: fleet.spacetraders-agent.local/v1alpha1
@@ -90,7 +93,8 @@ retired ones, `--waypoint` filters).
 With a `contract` block, the miner keeps the contract's goods (they are never jettisoned or sold while the
 contract still needs them), delivers them to each good's destination when the hold is full, sells the rest
 at `sellMarket`, and fulfills the contract once every delivery is done. Accepting a contract stays your
-decision: the miner reads the contract and sells everything until it is accepted.
+decision: the miner reads the contract and sells everything until it is accepted. To buy a contract's goods instead
+of mining them, see [Buying for a contract](#buying-for-a-contract).
 
 ### Siphoning gas
 
@@ -235,6 +239,78 @@ curl -s -X POST https://api.spacetraders.io/v2/my/ships \
 
 The new ship does nothing until it has an orders file.
 
+### Buying for a contract
+
+```yaml
+spec:
+  shipSymbol: CALLSIGN-10
+  priorityClass: contracts
+  contract:                    # needs a cargo hold
+    contractId: <contract id>
+    buyAt: [X1-AB12-D41, X1-AB12-F50]   # empty = any market whose goods are already known
+    maxSpend: 20000            # required; most credits for this contract's goods, all ships and trips together
+    minProfit: 0               # what both payments minus the goods must leave; below 0 accepts a loss
+    maxBuyPrice: 90            # per unit; default no limit
+    maxPriceAgeMinutes: 30     # after finding a price too high, look again this much later
+    fulfillWhenComplete: true  # complete the contract, which pays out, after the last delivery
+    refuelBelowFraction: 0.5
+```
+
+The ship flies to the cheapest market it knows for the goods, buys until its hold is full or the contract is covered,
+delivers, and goes back for more. After the last delivery it completes the contract and rests until you change its
+orders.
+
+- **Accepting is up to you.** Until the contract is accepted, the ship buys nothing, and `status` shows what the
+  contract wants and pays. See [Accepting a contract](#accepting-a-contract).
+- **What it checks before buying:** the cost of the whole contract, which is what has been spent on it plus every
+  unit still to buy at the current price, with 5% to spare. If that is over `maxSpend`, or leaves less than
+  `minProfit`, the ship waits for a better price.
+- **Before the first purchase** it also wants enough credits for all the goods, and half as much time again as the
+  flights should take, because a half-bought contract pays nothing. Once credits have gone into it, it carries on for
+  as long as it can still work.
+- **`maxSpend` is not a merchant's `maxSpend`.** A merchant's cap frees up as it sells. This one is the total for the
+  contract, and it counts what every ship with these orders has bought. If ships have different caps, each stops
+  buying at its own.
+- **`minProfit`** is before fuel. The line in the log for a completed contract includes fuel.
+- **Deadline:** if the flights left cannot fit in the time left, the ship stops buying and keeps what it has aboard, so
+  that you can still sell it. A missed deadline pays nothing, the game takes the first payment back, and you lose some
+  reputation with the faction. Flight times are an estimate from distance and engine speed, not an official formula.
+- **Several ships:** give each its own file with the same `contractId`. They split the units between them and never
+  buy the same ones twice. Miners can deliver to the same contract; what they bring is counted once it is
+  delivered, so a miner and a buyer can together end up with a few units too many. What a paused ship has aboard
+  still counts as on its way; remove its orders file if the others should replace it.
+- **`buyAt`:** without it the ship uses markets in the system that any ship has read before. If none of them sells the
+  goods, `status` says so.
+- **Leftovers** stay in the hold. Give the ship `trade` orders to sell them.
+- **Not covered:** accepting and negotiating contracts, buying in or delivering to another system, and contract types
+  other than `PROCUREMENT`.
+
+`spacetraders-agent contracts` lists the contracts ships are working on, with deliveries, payments and costs so far.
+
+### Accepting a contract
+
+You can have one contract at a time. List yours, with what each wants, pays and when it is due:
+
+```bash
+TOKEN=$(cat ~/.config/spacetraders-agent/token); API=https://api.spacetraders.io/v2
+curl -s "$API/my/contracts" -H "Authorization: Bearer $TOKEN" |
+  jq '.data[] | {id, type, accepted, fulfilled, deadlineToAccept, terms}'
+```
+
+Then accept one. This pays its first part at once and commits you to its deadline:
+
+```bash
+curl -s -X POST "$API/my/contracts/<contract id>/accept" -H "Authorization: Bearer $TOKEN" |
+  jq '.error // {accepted: .data.contract.accepted, credits: .data.agent.credits}'
+```
+
+When you have none left, a ship at a waypoint that belongs to a faction can ask for a new one:
+
+```bash
+curl -s -X POST "$API/my/ships/CALLSIGN-1/negotiate/contract" -H "Authorization: Bearer $TOKEN" |
+  jq '.error // .data.contract'
+```
+
 ### Shared prices
 
 The game shows a market's prices only while one of your ships is there. Every ship that reads a market,
@@ -284,12 +360,20 @@ CALLSIGN-7 get_market at X1-AB12-A1: 9 goods priced, 3 new or changed (timeout 1
 CALLSIGN-8 get_shipyard at X1-AB12-A2: SHIP_PROBE 25000, SHIP_MINING_DRONE 41000 (timeout 120s)
 ```
 
+A ship that buys for a contract logs each purchase and delivery, and what the contract earned in the end:
+
+```text
+CALLSIGN-10 buy IRON 20 @ 40 = 800 cr for contract cm5x; spent 800 of 20000, credits 174200 (timeout 120s)
+CALLSIGN-10 deliver IRON 40 for contract cm5x: 40/80 (timeout 120s)
+CALLSIGN-10 fulfill contract cm5x: paid 1000 + 9000 cr, goods 3282 cr, fuel 150 cr, profit 6568 cr; credits 180568 (timeout 120s)
+```
+
 The `apiVersion` group is a placeholder; change `API_GROUP` in `src/spacetraders_agent/orders/models.py`
 before creating the CRD. Unknown fields are rejected, as a CRD schema would. A file that stops validating is
 logged and the ship keeps its last valid orders.
 
 See [`examples/orders/`](examples/orders/) for ready-to-edit files: survey and mine, survey only, mine
-only, siphon, trade, and three for `park`: at a market, at a shipyard, and staged for later.
+only, siphon, trade, contract, and three for `park`: at a market, at a shipyard, and staged for later.
 
 ## Running on Fedora in WSL
 
@@ -315,6 +399,7 @@ $EDITOR orders/ship-1.yaml
 .venv/bin/spacetraders-agent surveys         # stored surveys and what they yielded
 .venv/bin/spacetraders-agent prices          # last known market prices
 .venv/bin/spacetraders-agent shipyards       # last known ship prices
+.venv/bin/spacetraders-agent contracts       # contracts in progress and what they have cost
 ```
 
 ### As a systemd user service
@@ -347,7 +432,7 @@ next start.
 ```
 
 The scheduler, limiter, queue, orders loader, survey store, price cache and every behavior's decisions are
-tested without network access. Merchants and parked ships also fly in a small simulated game.
+tested without network access. Merchants, parked ships and ships on a contract also fly in small simulated games.
 
 ## Layout
 
@@ -366,9 +451,11 @@ src/spacetraders_agent/
   behaviors/miner.py   survey, mine and siphon decisions and runtime
   behaviors/merchant.py trade decisions and runtime
   behaviors/parked.py  park decisions and runtime
+  behaviors/contractor.py contract buying decisions and runtime
   surveys.py           shared survey store (SQLite)
   prices.py            shared market price cache (SQLite)
   shipyards.py         shared shipyard price cache (SQLite)
+  contracts.py         progress, costs and each ship's share of a contract (SQLite)
   costs.py             what each ship paid for its cargo (SQLite)
   state/store.py       SQLite: status, events, metadata
   fleet.py             one behavior per ShipOrders

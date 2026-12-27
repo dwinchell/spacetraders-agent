@@ -7,8 +7,10 @@
 - "Agent" in this project means only the AI agent that will be added later. The SpaceTraders API also
   uses "agent" for a player account: call that a player in our code, and never name ships, orders or any
   new abstraction an agent.
-- Keep `decide()` in `behaviors/miner.py`, `behaviors/merchant.py` and `behaviors/parked.py` pure (no I/O) and cover
-  new decisions in `tests/test_miner_decide.py`, `tests/test_merchant_decide.py` and `tests/test_parked.py`.
+- Keep `decide()` in `behaviors/miner.py`, `behaviors/merchant.py`, `behaviors/parked.py` and
+  `behaviors/contractor.py` pure (no I/O) and cover new decisions in `tests/test_miner_decide.py`,
+  `tests/test_merchant_decide.py`, `tests/test_parked.py` and `tests/test_contractor.py`.
+- No code accepts or negotiates a contract: that is the player's decision.
 - Every market a ship reads goes into the shared `PriceCache`, and every shipyard into `ShipyardCache`;
   `ShipBehavior` does this for all behaviors.
 - `orders/models.py` is the source of truth for the future ShipOrders CRD schema; keep unknown fields

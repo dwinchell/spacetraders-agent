@@ -1,0 +1,20 @@
+# Contract: buy the goods an accepted contract asks for, deliver them, and complete it.
+# Any ship with a cargo hold can do this, and several ships can share one contract.
+# List and accept contracts yourself first; the README shows how.
+apiVersion: fleet.spacetraders-agent.local/v1alpha1
+kind: ShipOrders
+metadata:
+  name: callsign-10
+  labels:
+    role: contractor
+spec:
+  shipSymbol: CALLSIGN-10
+  priorityClass: contracts     # a contract has a deadline, so its ships go first
+  contract:
+    contractId: replace-with-contract-id
+    # Markets to buy at, cheapest first. Leave out to use any market whose goods are known.
+    buyAt: [X1-AB12-D41, X1-AB12-F50]
+    maxSpend: 20000            # required: most credits for this contract's goods, all ships together
+    minProfit: 1000            # what both payments minus the goods must leave; default 0
+    # maxBuyPrice: 90          # per unit
+    # fulfillWhenComplete: true

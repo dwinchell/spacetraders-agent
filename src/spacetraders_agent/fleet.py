@@ -7,9 +7,11 @@ import contextlib
 import logging
 from typing import Any, Callable
 
+from spacetraders_agent.behaviors.contractor import Contractor
 from spacetraders_agent.behaviors.merchant import Merchant
 from spacetraders_agent.behaviors.miner import Miner
 from spacetraders_agent.behaviors.parked import ParkedShip
+from spacetraders_agent.contracts import ContractBook
 from spacetraders_agent.orders.models import ShipOrders
 from spacetraders_agent.orders.source import OrdersSource, Snapshot
 
@@ -28,6 +30,7 @@ class Fleet:
         miner_factory: Callable[..., Any] = Miner,
         merchant_factory: Callable[..., Any] = Merchant,
         parked_factory: Callable[..., Any] = ParkedShip,
+        contractor_factory: Callable[..., Any] = Contractor,
         restart_backoff: float = 60.0,
     ) -> None:
         self.source = source
@@ -38,6 +41,7 @@ class Fleet:
         self.miner_factory = miner_factory
         self.merchant_factory = merchant_factory
         self.parked_factory = parked_factory
+        self.contractor_factory = contractor_factory
         self.restart_backoff = restart_backoff
         self._running: dict[str, tuple[str, asyncio.Task[None]]] = {}
 
@@ -58,6 +62,12 @@ class Fleet:
             if ship not in snapshot:
                 await self._stop(ship, "orders removed")
                 self.store.set_status(ship, phase="Unmanaged", message="no orders for this ship")
+
+        # A ship taken off a contract no longer brings the goods it had planned to.
+        # A paused one still counts, because what it has aboard is paid for.
+        ContractBook(self.store.connection).keep_only(
+            {ship: o.spec.contract.contract_id for ship, o in snapshot.items() if o.spec.contract is not None}
+        )
 
         for ship, orders in snapshot.items():
             spec_hash = orders.spec_hash()
@@ -85,6 +95,8 @@ class Fleet:
             return self.merchant_factory(orders, self.scheduler, self.store, self.prices)
         if orders.spec.park is not None:
             return self.parked_factory(orders, self.scheduler, self.store, self.prices)
+        if orders.spec.contract is not None:
+            return self.contractor_factory(orders, self.scheduler, self.store, self.prices)
         return self.miner_factory(orders, self.scheduler, self.store, self.surveys, self.prices)
 
     async def _supervise(self, orders: ShipOrders) -> None:

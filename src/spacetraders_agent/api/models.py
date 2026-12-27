@@ -69,11 +69,16 @@ class Module(ApiModel):
     symbol: str
 
 
+class Engine(ApiModel):
+    speed: int = 0
+
+
 class Ship(ApiModel):
     symbol: str
     nav: Nav
     cargo: Cargo
     fuel: Fuel
+    engine: Engine | None = None
     cooldown: Cooldown | None = None
     mounts: list[Mount] = []
     modules: list[Module] = []
@@ -127,6 +132,8 @@ class WaypointTrait(ApiModel):
 class Waypoint(ApiModel):
     symbol: str
     type: str
+    x: int = 0
+    y: int = 0
     traits: list[WaypointTrait] = []
 
     def has_trait(self, symbol: str) -> bool:
@@ -152,8 +159,18 @@ class ContractDeliverGood(ApiModel):
         return max(0, self.units_required - self.units_fulfilled)
 
 
+class ContractPayment(ApiModel):
+    on_accepted: int = 0
+    on_fulfilled: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.on_accepted + self.on_fulfilled
+
+
 class ContractTerms(ApiModel):
     deadline: datetime
+    payment: ContractPayment = ContractPayment()
     deliver: list[ContractDeliverGood] = []
 
 
@@ -164,6 +181,7 @@ class Contract(ApiModel):
     terms: ContractTerms
     accepted: bool
     fulfilled: bool
+    deadline_to_accept: datetime | None = None
 
     def remaining_for(self, symbol: str) -> int:
         return sum(d.units_remaining for d in self.terms.deliver if d.trade_symbol == symbol)
@@ -173,6 +191,11 @@ class Contract(ApiModel):
             if d.trade_symbol == symbol and d.units_remaining > 0:
                 return d.destination_symbol
         return None
+
+    @property
+    def progress(self) -> tuple[int, bool, bool]:
+        """Only ever goes up, so it tells which of two copies is the newer one."""
+        return sum(d.units_fulfilled for d in self.terms.deliver), self.fulfilled, self.accepted
 
     @property
     def deliveries_complete(self) -> bool:

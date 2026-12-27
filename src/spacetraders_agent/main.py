@@ -6,6 +6,7 @@
     spacetraders-agent surveys [--waypoint X1-AB12-B7] [--all]
     spacetraders-agent prices [--waypoint X1-AB12-A1] [--good IRON]
     spacetraders-agent shipyards [--waypoint X1-AB12-A2] [--type SHIP_PROBE]
+    spacetraders-agent contracts
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from pathlib import Path
 from spacetraders_agent.api import endpoints
 from spacetraders_agent.api.client import DEFAULT_BASE_URL, HttpTransport
 from spacetraders_agent.api.errors import AuthError, TransportError
+from spacetraders_agent.contracts import ContractBook
 from spacetraders_agent.costs import CostBook
 from spacetraders_agent.fleet import Fleet
 from spacetraders_agent.logging_setup import setup_logging
@@ -138,6 +140,30 @@ def cmd_shipyards(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_contracts(args: argparse.Namespace) -> int:
+    store = Store(args.db)
+    book = ContractBook(store.connection)
+    contracts = book.all()
+    if not contracts:
+        print("no contracts stored; a ship with contract orders stores the one it works on")
+    for c in contracts:
+        state = "complete" if c.fulfilled else "accepted" if c.accepted else "not accepted"
+        pay, team = c.terms.payment, book.team(c.id, "")
+        print(f"{c.id}  {c.type} for {c.faction_symbol}, {state}, deadline {c.terms.deadline:%b %d %H:%M} UTC")
+        for d in c.terms.deliver:
+            carried = team.others_aboard.get(d.trade_symbol, 0)
+            print(
+                f"  {d.trade_symbol} to {d.destination_symbol}: {d.units_fulfilled}/{d.units_required} delivered"
+                + (f", {carried} on the way" if carried else "")
+            )
+        print(
+            f"  pays {pay.on_accepted} + {pay.on_fulfilled} cr; spent {team.goods_cost} cr on goods"
+            f" and {team.fuel_cost} cr on fuel so far"
+        )
+    store.close()
+    return 0
+
+
 async def preflight(scheduler: Scheduler, store: Store) -> None:
     try:
         status = await scheduler.submit(endpoints.get_status())
@@ -150,6 +176,7 @@ async def preflight(scheduler: Scheduler, store: Store) -> None:
         # The new game has new markets and an empty fleet.
         PriceCache(store.connection).clear()
         CostBook(store.connection).clear()
+        ContractBook(store.connection).clear()
         ShipyardCache(store.connection).clear()
     if reset_date:
         store.set_meta("reset_date", reset_date)
@@ -249,6 +276,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_yards.add_argument("--waypoint", help="only this shipyard")
     p_yards.add_argument("--type", help="only this ship type, such as SHIP_PROBE")
     p_yards.set_defaults(func=cmd_shipyards)
+
+    p_contracts = sub.add_parser("contracts", help="list the contracts our ships buy for, with progress and costs")
+    p_contracts.add_argument("--db", type=Path, default=DEFAULT_DB)
+    p_contracts.set_defaults(func=cmd_contracts)
 
     p_run = sub.add_parser("run", help="run the bot")
     p_run.add_argument("--orders", type=Path, default=Path("orders"))
