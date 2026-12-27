@@ -1,0 +1,13 @@
+# Siphon a gas giant without ever leaving it. The hauler takes the gas away.
+apiVersion: fleet.spacetraders-agent.local/v1alpha1
+kind: ShipOrders
+metadata:
+  name: callsign-6
+  labels:
+    role: siphoner
+spec:
+  shipSymbol: CALLSIGN-6
+  siphon:
+    waypoint: X1-AB12-C40      # a gas giant
+    transferToHauler: true     # in place of sellMarket
+    keep: [HYDROCARBON]        # drop the gases the refinery does not buy

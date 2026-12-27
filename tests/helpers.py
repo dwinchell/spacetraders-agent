@@ -6,6 +6,7 @@ from spacetraders_agent.api.models import Cargo, CargoItem, Contract, Fuel, Mark
 from spacetraders_agent.behaviors.miner import ShipFacts
 from spacetraders_agent.orders.models import (
     API_VERSION,
+    HaulSpec,
     MineSpec,
     ShipOrders,
     ShipOrdersSpec,
@@ -60,6 +61,10 @@ def siphon_spec(**overrides):
     base = {"waypoint": GAS_GIANT, "sell_market": REFINERY, "keep": ["HYDROCARBON"]}
     base.update(overrides)
     return SiphonSpec(**base)
+
+
+def haul_spec(**overrides):
+    return HaulSpec(**{"waypoint": FIELD, "sell_market": MARKET, **overrides})
 
 
 def trade_spec(**overrides):

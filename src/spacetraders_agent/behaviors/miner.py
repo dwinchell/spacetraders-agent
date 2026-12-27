@@ -13,30 +13,43 @@ they come in -> deliver contract goods (if the orders name a contract) -> sell
 the rest at the orders' sell market (always, whatever the price) -> refuel ->
 repeat.
 
+With ``transferToHauler`` the ship never leaves: it hands its cargo to whichever
+hauler is loading at the same waypoint (see ``hauler.py``), gathers between
+transfers, and rests when its hold is full and no hauler has room.
+
 ``decide()`` is pure and holds all the game logic. ``Miner`` adds the
-actions and bookkeeping that ``ShipBehavior`` does not already cover.
+actions and bookkeeping that ``Unloader`` does not already cover.
 """
 
 from __future__ import annotations
 
-import math
+from collections.abc import Sequence
 from typing import Any
 
 from spacetraders_agent.api import endpoints
-from spacetraders_agent.api.errors import ApiError, AuthError, ErrorCode, SurveyError
+from spacetraders_agent.api.errors import ApiError, AuthError, CooldownError, ErrorCode, SurveyError
 from spacetraders_agent.api.models import Contract
 from spacetraders_agent.behaviors.base import (
     NEVER_SELL,
+    TIME_MARGIN,
     Phase,
-    ShipBehavior,
     ShipFacts,
     Step,
     VisitState,
     go_to,
     log,
-    needs_fuel,
     secs,
 )
+from spacetraders_agent.behaviors.unload import (
+    Unloader,
+    active_contract,
+    delivery_step,
+    gathered_units,
+    market_step,
+    unload_route,
+    unload_threshold,
+)
+from spacetraders_agent.loading import Berth, LoadingZone
 from spacetraders_agent.orders.models import (
     GatherSpec,
     MineSpec,
@@ -45,7 +58,7 @@ from spacetraders_agent.orders.models import (
     SiphonSpec,
     SurveySpec,
 )
-from spacetraders_agent.sched.task import Priority, Task
+from spacetraders_agent.sched.task import Task
 from spacetraders_agent.surveys import EXHAUSTED, EXPIRED, REJECTED, describe
 
 SURVEY_ERROR_STATUS = {
@@ -60,27 +73,6 @@ SURVEY_ERROR_STATUS = {
 # --------------------------------------------------------------------------
 
 
-def active_contract(contract: Contract | None) -> Contract | None:
-    if contract is None or not contract.accepted or contract.fulfilled:
-        return None
-    return contract
-
-
-def reserved_units(contract: Contract | None, symbol: str, units: int) -> int:
-    """Units of ``symbol`` in the hold that the contract still needs."""
-    if contract is None:
-        return 0
-    return min(units, contract.remaining_for(symbol))
-
-
-def gathered_units(facts: ShipFacts) -> int:
-    return sum(i.units for i in facts.cargo.inventory if i.symbol not in NEVER_SELL)
-
-
-def unload_threshold(facts: ShipFacts, spec: GatherSpec) -> int:
-    return max(1, math.ceil(facts.cargo.capacity * spec.unload_at_cargo_fraction))
-
-
 def wanted_goods(spec: GatherSpec, contract: Contract | None) -> set[str]:
     wanted = set(spec.keep)
     if contract is not None:
@@ -88,63 +80,29 @@ def wanted_goods(spec: GatherSpec, contract: Contract | None) -> set[str]:
     return wanted
 
 
-def _delivery_step(facts: ShipFacts, contract: Contract | None) -> Step | None:
-    if contract is None:
-        return None
-    for item in facts.cargo.inventory:
-        remaining = contract.remaining_for(item.symbol)
-        if remaining > 0 and contract.destination_for(item.symbol) == facts.waypoint:
-            if not facts.docked:
-                return Step("dock", Phase.DELIVER)
-            return Step(
-                "deliver",
-                Phase.DELIVER,
-                {"contract_id": contract.id, "symbol": item.symbol, "units": min(item.units, remaining)},
-            )
-    return None
-
-
-def _market_step(facts: ShipFacts, spec: GatherSpec, visit: VisitState, contract: Contract | None) -> Step | None:
-    """Sell everything the market buys (whatever the price), refuel, drop the rest."""
-    sellable = []
-    for item in facts.cargo.inventory:
-        if item.symbol in NEVER_SELL:
-            continue
-        spare = item.units - reserved_units(contract, item.symbol, item.units)
-        if spare > 0:
-            sellable.append((item.symbol, spare))
-    wants_fuel = needs_fuel(facts, spec.refuel_below_fraction) and not visit.fuel_unavailable
-    if not sellable and not wants_fuel:
-        return None
-
-    if visit.market is None:
-        if not facts.docked:
-            return Step("dock", Phase.SELL)
-        return Step("get_market", Phase.SELL)
-
-    trade = {g.symbol: g for g in visit.market.trade_goods}
-    for symbol, spare in sellable:
-        if symbol in trade and symbol not in visit.unsellable:
-            if not facts.docked:
-                return Step("dock", Phase.SELL)
-            return Step("sell", Phase.SELL, {"symbol": symbol, "units": min(spare, trade[symbol].trade_volume)})
-
-    if wants_fuel and "FUEL" in trade:
-        if not facts.docked:
-            return Step("dock", Phase.REFUEL)
-        return Step("refuel", Phase.REFUEL)
-
-    leftovers = [(s, n) for s, n in sellable if s not in trade or s in visit.unsellable]
-    if leftovers:
-        symbol, units = leftovers[0]
-        if facts.docked:
-            return Step("orbit", Phase.JETTISON, reason=f"{symbol} is not bought here")
-        return Step("jettison", Phase.JETTISON, {"symbol": symbol, "units": units}, reason="market does not buy it")
-    return None
-
-
 def _wants_survey(surveying: SurveySpec | None, active_surveys: int) -> bool:
     return surveying is not None and active_surveys < surveying.max_active_surveys
+
+
+def _transfer_step(facts: ShipFacts, berths: Sequence[Berth]) -> Step | None:
+    for berth in berths:
+        for item in facts.cargo.inventory:
+            if item.symbol not in NEVER_SELL and berth.takes(item.symbol):
+                units = min(item.units, berth.room)
+                to_hold = f"{berth.cargo.units + units}/{berth.cargo.capacity}"
+                args = {"symbol": item.symbol, "units": units, "to": berth.ship, "to_hold": to_hold}
+                return Step("transfer", Phase.TRANSFER, args)
+    return None
+
+
+def _wait_for_hauler_step(facts: ShipFacts, spec: GatherSpec, berths: Sequence[Berth]) -> Step:
+    hold = f"hold is full ({facts.cargo.units}/{facts.cargo.capacity})"
+    if berths:
+        goods = ", ".join(i.symbol for i in facts.cargo.inventory if i.symbol not in NEVER_SELL)
+        reason = f"{hold} and the hauler here does not take {goods}"
+    else:
+        reason = f"{hold}; no hauler with room at {spec.waypoint}"
+    return Step("await_hauler", Phase.WAIT_FOR_HAULER, reason=reason)
 
 
 def _field_step(
@@ -155,6 +113,7 @@ def _field_step(
     active_surveys: int,
     contract: Contract | None,
     flight_mode: str,
+    berths: Sequence[Berth],
 ) -> Step:
     if spec.keep and spec.jettison_others:
         wanted = wanted_goods(spec, contract)
@@ -164,8 +123,18 @@ def _field_step(
                     return Step("orbit", Phase.JETTISON)
                 return Step("jettison", Phase.JETTISON, {"symbol": item.symbol, "units": item.units})
 
-    if gathered_units(facts) >= unload_threshold(facts, spec):
-        return _unload_route(facts, spec, contract, flight_mode)
+    if spec.transfer_to_hauler and gathered_units(facts):
+        if facts.docked:
+            return Step("orbit", Phase.TRANSFER)  # haulers load in orbit, and both ships must match
+        step = _transfer_step(facts, berths)
+        if step is not None:
+            return step
+        if gathered_units(facts) >= unload_threshold(facts, spec) or facts.cargo.units >= facts.cargo.capacity:
+            if _wants_survey(surveying, active_surveys):
+                return Step("survey", Phase.SURVEY, not_before=facts.cooldown_ready_at)
+            return _wait_for_hauler_step(facts, spec, berths)
+    elif gathered_units(facts) >= unload_threshold(facts, spec):
+        return unload_route(facts, spec, contract, flight_mode)
     if facts.cargo.units >= facts.cargo.capacity:
         return Step("halt", Phase.ERROR, reason="hold is full of goods the ship does not sell (fuel or antimatter)")
 
@@ -197,16 +166,6 @@ def _survey_only_step(facts: ShipFacts, surveying: SurveySpec, active_surveys: i
     return Step("survey", Phase.SURVEY, not_before=facts.cooldown_ready_at)
 
 
-def _unload_route(facts: ShipFacts, spec: GatherSpec, contract: Contract | None, flight_mode: str) -> Step:
-    """Full hold: deliver contract goods first, then sell the rest."""
-    if contract is not None:
-        for item in facts.cargo.inventory:
-            destination = contract.destination_for(item.symbol)
-            if destination is not None and destination != facts.waypoint:
-                return go_to(facts, destination, Phase.GO_TO_DELIVERY, flight_mode)
-    return go_to(facts, spec.sell_market, Phase.GO_TO_MARKET, flight_mode)
-
-
 def decide(
     facts: ShipFacts,
     orders: ShipOrdersSpec,
@@ -215,12 +174,14 @@ def decide(
     active_surveys: int,
     contract: Contract | None,
     flight_mode: str,
+    berths: Sequence[Berth] = (),
 ) -> Step:
     """Pick the next step from what we know. No I/O.
 
     ``survey`` is the stored survey to mine with (None for a plain extract),
     and ``active_surveys`` is how many usable surveys the store holds for the
-    asteroid; a siphoning ship uses neither.
+    asteroid; a siphoning ship uses neither. ``berths`` are the haulers ready to
+    take cargo at the ship's waypoint.
     """
     spec, surveying = orders.gather, orders.survey
     to_field = Phase.GO_TO_GAS_GIANT if orders.siphon is not None else Phase.GO_TO_ASTEROID
@@ -246,7 +207,7 @@ def decide(
     if contract is not None and contract.deliveries_complete and fulfill_when_complete:
         return Step("fulfill", Phase.DELIVER, {"contract_id": contract.id})
 
-    step = _delivery_step(facts, contract)
+    step = delivery_step(facts, contract)
     if step is not None:
         return step
 
@@ -254,10 +215,10 @@ def decide(
     at_field = facts.waypoint == spec.waypoint
 
     def field() -> Step:
-        return _field_step(facts, spec, surveying, survey, active_surveys, contract, flight_mode)
+        return _field_step(facts, spec, surveying, survey, active_surveys, contract, flight_mode, berths)
 
     if at_market:
-        step = _market_step(facts, spec, visit, contract)
+        step = market_step(facts, spec, visit, contract)
         if step is not None:
             return step
         if at_field:
@@ -268,8 +229,8 @@ def decide(
         return field()
 
     # Somewhere else: after a delivery, a restart, or new orders.
-    if gathered_units(facts) >= unload_threshold(facts, spec):
-        return _unload_route(facts, spec, contract, flight_mode)
+    if gathered_units(facts) >= unload_threshold(facts, spec) and not spec.transfer_to_hauler:
+        return unload_route(facts, spec, contract, flight_mode)
     return go_to(facts, spec.waypoint, to_field, flight_mode)
 
 
@@ -278,23 +239,36 @@ def decide(
 # --------------------------------------------------------------------------
 
 
-class Miner(ShipBehavior):
+class Miner(Unloader):
     """Runs one ship's ``survey``, ``mine`` or ``siphon`` orders."""
 
     def __init__(
-        self, orders: ShipOrders, scheduler: Any, store: Any, surveys: Any, prices: Any = None, **kwargs: Any
+        self,
+        orders: ShipOrders,
+        scheduler: Any,
+        store: Any,
+        surveys: Any,
+        prices: Any = None,
+        zone: LoadingZone | None = None,
+        **kwargs: Any,
     ) -> None:
-        super().__init__(orders, scheduler, store, prices, **kwargs)
+        super().__init__(orders, scheduler, store, prices, unloading=orders.spec.gather, **kwargs)
         self.mine: MineSpec | None = orders.spec.mine
         self.gather: MineSpec | SiphonSpec | None = orders.spec.gather
         self.surveying: SurveySpec | None = orders.spec.survey
         self.surveys = surveys
-        self.contract: Contract | None = None
-        # Takings for the current trip, and the fuel cost per unit sold on
-        # the last trip, which stands in for the cost of the goods we sell.
-        self.cycle_credits = 0
-        self.cycle_units_sold = 0
-        self.cost_per_unit: float | None = None
+        self.zone = zone if zone is not None else LoadingZone()
+        self.transfer_after = 0.0  # monotonic; pushed back while transfers keep failing
+        self.transfer_failures = 0
+
+    @property
+    def stays_on_station(self) -> bool:
+        return self.gather is not None and self.gather.transfer_to_hauler
+
+    def _berths(self) -> list[Berth]:
+        if self.gather is None or not self.stays_on_station or self.clock() < self.transfer_after:
+            return []
+        return self.zone.berths(self.gather.waypoint)
 
     def _decide(self) -> Step:
         assert self.facts is not None
@@ -306,28 +280,8 @@ class Miner(ShipBehavior):
             self._active_surveys(),
             self.contract,
             self.flight_mode_override or self.spec.flight_mode,
+            self._berths(),
         )
-
-    async def _after_resync(self) -> None:
-        await self._refresh_contract()
-
-    async def _refresh_contract(self) -> None:
-        if self.gather is None or self.gather.contract is None:
-            self.contract = None
-            return
-        try:
-            data = await self.scheduler.submit(
-                self._with_timeout(endpoints.get_contract(self.symbol, self.gather.contract.contract_id, self.priority))
-            )
-        except ApiError as exc:
-            self.contract = None
-            self._set_phase(self.phase or Phase.RESYNC, f"contract unavailable, selling everything: {exc.message}")
-            return
-        self.contract = Contract.model_validate(data)
-        if not self.contract.accepted:
-            self.message = "contract is not accepted yet; selling everything until it is"
-        elif self.contract.fulfilled:
-            self.message = "contract is fulfilled; selling everything"
 
     # -- steps ---------------------------------------------------------------
 
@@ -342,6 +296,25 @@ class Miner(ShipBehavior):
             return 0
         return self.surveys.active_count(self.surveying.waypoint, self.wall_clock())
 
+    async def _perform(self, step: Step) -> None:
+        now = self.clock()
+        if step.action == "await_hauler":
+            await self._wait_for_hauler(self.idle_seconds)
+        elif step.action == "transfer":
+            a = step.args
+            with self.zone.loading(a["to"], a["symbol"], a["units"], self.symbol):
+                await super()._perform(step)
+        elif self.stays_on_station and step.not_before > now:
+            # Cooling down. A hauler can arrive meanwhile, so do not queue the
+            # call yet; decide again when one does, or when the cooldown ends.
+            await self._wait_for_hauler(step.not_before - now)
+        else:
+            await super()._perform(step)
+
+    async def _wait_for_hauler(self, timeout: float) -> None:
+        pause = self.transfer_after - self.clock()  # above 0 after a refused transfer
+        await self.zone.wait(min(timeout, pause) if pause > 0 else timeout)
+
     def _task_for(self, step: Step) -> Task:
         s, p, a = self.symbol, self.priority, step.args
         if step.action == "survey":
@@ -352,12 +325,8 @@ class Miner(ShipBehavior):
             return endpoints.extract_with_survey(s, a["survey"], p, not_before=step.not_before)
         if step.action == "siphon":
             return endpoints.siphon(s, p, not_before=step.not_before)
-        if step.action == "jettison":
-            return endpoints.jettison(s, a["symbol"], a["units"], p)
-        if step.action == "deliver":
-            return endpoints.deliver_contract(s, a["contract_id"], a["symbol"], a["units"], Priority.CONTRACTS)
-        if step.action == "fulfill":
-            return endpoints.fulfill_contract(s, a["contract_id"], Priority.CONTRACTS)
+        if step.action == "transfer":
+            return endpoints.transfer(s, a["to"], a["symbol"], a["units"], p)
         return super()._task_for(step)
 
     def _applied(self, step: Step, data: dict[str, Any], now: float) -> str:
@@ -404,41 +373,12 @@ class Miner(ShipBehavior):
                 f"at {facts.waypoint}: {symbol} {units}, hold {facts.cargo.units}/{facts.cargo.capacity}; {cooldown}"
             )
             self.store.record_event(self.symbol, "siphon", {"symbol": symbol, "units": units})
-        elif action == "sell":
-            tx = data.get("transaction") or {}
-            units, total = int(tx.get("units", 0)), int(tx.get("totalPrice", 0))
-            cost = round(units * self.cost_per_unit) if self.cost_per_unit is not None else None
-            self.cycle_credits += total
-            self.cycle_units_sold += units
-            profit = f"profit {total - cost} (fuel cost {cost})" if cost is not None else "profit ? (no fuel cost yet)"
-            credits = (data.get("agent") or {}).get("credits")
-            detail = (
-                f"{tx.get('tradeSymbol')} {units} @ {tx.get('pricePerUnit')} = {total} cr, {profit}"
-                + (f"; credits {credits}" if credits is not None else "")
-            )
-            self.store.record_event(
-                self.symbol, "sell", {**tx, "cost": cost, "profit": None if cost is None else total - cost}
-            )
-        elif action == "deliver":
-            if isinstance(data.get("contract"), dict):
-                self.contract = Contract.model_validate(data["contract"])
-            symbol = step.args["symbol"]
-            progress = ""
-            if self.contract is not None:
-                for term in self.contract.terms.deliver:
-                    if term.trade_symbol == symbol:
-                        progress = f": {term.units_fulfilled}/{term.units_required}"
-            detail = f"{symbol} {step.args['units']} for contract {step.args['contract_id']}{progress}"
-            self.store.record_event(self.symbol, "deliver", step.args)
-        elif action == "fulfill":
-            if isinstance(data.get("contract"), dict):
-                self.contract = Contract.model_validate(data["contract"])
-            self.message = "contract fulfilled; update the orders to drop or replace it"
-            detail = f"contract {step.args['contract_id']}"
-            self.store.record_event(self.symbol, "fulfill", {"contract_id": step.args["contract_id"]})
-        elif action == "jettison":
-            detail = f"{step.args['symbol']} {step.args['units']}"
-            self.store.record_event(self.symbol, "jettison", step.args)
+        elif action == "transfer":
+            self.transfer_failures = 0
+            a = step.args
+            hold = f"hold {facts.cargo.units}/{facts.cargo.capacity}"
+            detail = f"{a['symbol']} {a['units']} to {a['to']}, {hold}; {a['to']} {a['to_hold']}"
+            self.store.record_event(self.symbol, "transfer", a)
         else:
             detail = super()._applied(step, data, now)
             if (
@@ -450,34 +390,6 @@ class Miner(ShipBehavior):
                 self._finish_cycle()
         return detail
 
-    def _finish_cycle(self) -> None:
-        self.cycles += 1
-        profit = self.cycle_credits - self.cycle_fuel_cost
-        log.info(
-            "%s cycle %d: sold %d units for %d cr, fuel %d cr, profit %d cr",
-            self.symbol,
-            self.cycles,
-            self.cycle_units_sold,
-            self.cycle_credits,
-            self.cycle_fuel_cost,
-            profit,
-            extra={"ship": self.symbol},
-        )
-        self.store.set_status(self.symbol, cycles_completed=self.cycles, last_cycle_credits=self.cycle_credits)
-        self.store.record_event(
-            self.symbol,
-            "cycle",
-            {
-                "credits": self.cycle_credits,
-                "units_sold": self.cycle_units_sold,
-                "fuel_cost": self.cycle_fuel_cost,
-                "profit": profit,
-            },
-        )
-        if self.cycle_units_sold:
-            self.cost_per_unit = self.cycle_fuel_cost / self.cycle_units_sold
-        self.cycle_credits = self.cycle_units_sold = self.cycle_fuel_cost = 0
-
     async def _handle_own_error(self, step: Step, exc: Exception) -> bool:
         if isinstance(exc, SurveyError):
             survey = step.args.get("survey")
@@ -486,11 +398,18 @@ class Miner(ShipBehavior):
                 self.surveys.retire(survey.get("signature", ""), status)
                 log.info("%s survey %s is %s", self.symbol, survey.get("signature", "")[:8], status)
             return True
-        if step.action in ("deliver", "fulfill") and isinstance(exc, ApiError) and not isinstance(exc, AuthError):
-            self.message = f"contract step failed: {exc.message}"
-            await self._refresh_contract()
-            if step.action == "fulfill" and self.contract is not None and not self.contract.fulfilled:
-                # Avoid retrying a fulfil that keeps failing.
-                self.contract = None
+        if step.action == "transfer" and isinstance(exc, ApiError) and not isinstance(exc, AuthError):
+            await self._transfer_refused(exc)
             return True
-        return False
+        return await super()._handle_own_error(step, exc)
+
+    async def _transfer_refused(self, exc: ApiError) -> None:
+        """Keep gathering, and try again a little later each time it goes wrong in a row."""
+        self.transfer_failures += 1
+        delay = min(self.error_backoff, 2.0 ** min(self.transfer_failures - 1, 10))
+        if isinstance(exc, CooldownError) and exc.remaining_seconds is not None:
+            delay = exc.remaining_seconds + TIME_MARGIN
+        log.warning("%s transfer refused: %s; trying again in %s", self.symbol, exc.message, secs(delay))
+        if exc.code != ErrorCode.RESOURCE_LOCKED:
+            await self.resync()  # our hold or our place may not be what we thought
+        self.transfer_after = self.clock() + delay

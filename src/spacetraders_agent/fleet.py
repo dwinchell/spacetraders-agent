@@ -7,11 +7,13 @@ import contextlib
 import logging
 from typing import Any, Callable
 
+from spacetraders_agent.behaviors.hauler import Hauler
 from spacetraders_agent.behaviors.merchant import Merchant
 from spacetraders_agent.behaviors.miner import Miner
 from spacetraders_agent.behaviors.parked import ParkedShip
+from spacetraders_agent.loading import LoadingZone
 from spacetraders_agent.orders.models import ShipOrders
-from spacetraders_agent.orders.source import OrdersSource, Snapshot
+from spacetraders_agent.orders.source import OrdersSource, Snapshot, handover_notes
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +30,7 @@ class Fleet:
         miner_factory: Callable[..., Any] = Miner,
         merchant_factory: Callable[..., Any] = Merchant,
         parked_factory: Callable[..., Any] = ParkedShip,
+        hauler_factory: Callable[..., Any] = Hauler,
         restart_backoff: float = 60.0,
     ) -> None:
         self.source = source
@@ -38,6 +41,8 @@ class Fleet:
         self.miner_factory = miner_factory
         self.merchant_factory = merchant_factory
         self.parked_factory = parked_factory
+        self.hauler_factory = hauler_factory
+        self.zone = LoadingZone()  # where haulers and the ships that load them meet
         self.restart_backoff = restart_backoff
         self._running: dict[str, tuple[str, asyncio.Task[None]]] = {}
 
@@ -58,6 +63,9 @@ class Fleet:
             if ship not in snapshot:
                 await self._stop(ship, "orders removed")
                 self.store.set_status(ship, phase="Unmanaged", message="no orders for this ship")
+
+        for note in handover_notes(snapshot):
+            log.warning(note)
 
         for ship, orders in snapshot.items():
             spec_hash = orders.spec_hash()
@@ -85,7 +93,9 @@ class Fleet:
             return self.merchant_factory(orders, self.scheduler, self.store, self.prices)
         if orders.spec.park is not None:
             return self.parked_factory(orders, self.scheduler, self.store, self.prices)
-        return self.miner_factory(orders, self.scheduler, self.store, self.surveys, self.prices)
+        if orders.spec.haul is not None:
+            return self.hauler_factory(orders, self.scheduler, self.store, self.prices, self.zone)
+        return self.miner_factory(orders, self.scheduler, self.store, self.surveys, self.prices, self.zone)
 
     async def _supervise(self, orders: ShipOrders) -> None:
         ship = orders.spec.ship_symbol

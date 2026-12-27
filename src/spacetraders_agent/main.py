@@ -28,7 +28,7 @@ from spacetraders_agent.api.errors import AuthError, TransportError
 from spacetraders_agent.costs import CostBook
 from spacetraders_agent.fleet import Fleet
 from spacetraders_agent.logging_setup import setup_logging
-from spacetraders_agent.orders.source import FileOrdersSource
+from spacetraders_agent.orders.source import FileOrdersSource, handover_notes
 from spacetraders_agent.prices import PriceCache
 from spacetraders_agent.sched.scheduler import Scheduler
 from spacetraders_agent.shipyards import ShipyardCache
@@ -66,6 +66,8 @@ def cmd_validate(args: argparse.Namespace) -> int:
     for ship, orders in sorted(result.orders.items()):
         state = "paused" if orders.spec.paused else orders.spec.roles
         print(f"ok      {orders.metadata.name}: {ship} ({state}, generation {orders.spec_hash()})")
+    for note in handover_notes(result.orders):
+        print(f"note    {note}")
     if not result.orders and not result.errors:
         print(f"no orders files found in {args.orders}")
     return 1 if result.errors else 0

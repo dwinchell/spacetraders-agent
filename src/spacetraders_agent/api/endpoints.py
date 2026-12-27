@@ -97,6 +97,13 @@ def jettison(ship: str, symbol: str, units: int, priority: Priority) -> Task:
     return _ship_task(ship, "jettison", "POST", "jettison", priority, body={"symbol": symbol, "units": units})
 
 
+def transfer(ship: str, to_ship: str, symbol: str, units: int, priority: Priority) -> Task:
+    # Both ships must be at the same waypoint, and both in orbit or both docked.
+    # The response holds only the giving ship's cargo.
+    body = {"tradeSymbol": symbol, "units": units, "shipSymbol": to_ship}
+    return _ship_task(ship, "transfer", "POST", "transfer", priority, body=body)
+
+
 def sell(ship: str, symbol: str, units: int, priority: Priority) -> Task:
     return _ship_task(ship, "sell", "POST", "sell", priority, body={"symbol": symbol, "units": units})
 

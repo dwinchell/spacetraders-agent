@@ -29,6 +29,7 @@ from spacetraders_agent.api import endpoints
 from spacetraders_agent.api.errors import ApiError, AuthError, ErrorCode, TaskExpired
 from spacetraders_agent.api.models import Market
 from spacetraders_agent.behaviors.base import (
+    LOCK_RETRY_SECONDS,
     NEVER_SELL,
     Phase,
     ShipBehavior,
@@ -46,7 +47,6 @@ from spacetraders_agent.sched.task import Task
 
 # Other ships and players move prices too: never trade on a reading older than this.
 READING_MAX_AGE = 60.0
-LOCK_RETRY_SECONDS = 1.0
 
 
 @dataclass

@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from spacetraders_agent.orders.models import API_VERSION, ShipOrders
-from spacetraders_agent.orders.source import FileOrdersSource
+from spacetraders_agent.orders.source import FileOrdersSource, handover_notes
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "orders" / "ship-1.yaml"
 
@@ -147,6 +147,79 @@ def test_bad_trade_orders_are_rejected(change, problem):
 def test_trade_cannot_be_combined_with_other_work(other):
     with pytest.raises(ValidationError, match="spec.trade cannot be combined"):
         spec_of({"trade": TRADE, **other})
+
+
+HAUL = {"waypoint": "A-B-C", "sellMarket": "A-B-D"}
+
+
+def test_haul_orders_and_their_defaults():
+    s = spec_of({"haul": {**HAUL, "contract": {"contractId": "c-1"}}})
+    assert (s.roles, s.work_waypoint, s.gather) == ("haul", "A-B-C", None)
+    assert (s.haul.goods, s.haul.unload_at_cargo_fraction, s.haul.max_wait_minutes) == ([], 0.9, None)
+
+
+@pytest.mark.parametrize(
+    ("body", "problem"),
+    [
+        ({"haul": {"waypoint": "A-B-C"}}, "sellMarket"),
+        ({"haul": {**HAUL, "sellMarket": "A-B-C"}}, "different place"),
+        ({"haul": {**HAUL, "maxWaitMinutes": 0}}, "maxWaitMinutes"),
+        ({"haul": {**HAUL, "keep": ["IRON"]}}, "keep"),
+        ({"haul": HAUL, "mine": HAUL}, "spec.haul cannot be combined"),
+        ({"haul": HAUL, "park": {"waypoint": "A-B-C"}}, "spec.haul cannot be combined"),
+        ({"mine": {**HAUL, "transferToHauler": True}}, "not both"),
+        ({"mine": {"waypoint": "A-B-C"}}, "transferToHauler: true"),
+        (
+            {"siphon": {"waypoint": "A-B-C", "transferToHauler": True, "contract": {"contractId": "c-1"}}},
+            "put contract in the haul orders",
+        ),
+    ],
+)
+def test_bad_hauling_orders_are_rejected(body, problem):
+    with pytest.raises(ValidationError, match=problem):
+        spec_of(body)
+
+
+@pytest.mark.parametrize("part", ["mine", "siphon"])
+def test_mine_and_siphon_can_stay_on_station(part):
+    s = spec_of({part: {"waypoint": "A-B-C", "transferToHauler": True}})
+    assert s.gather.transfer_to_hauler and s.gather.sell_market is None
+
+
+def fleet_of(**ships):
+    return {
+        name: ShipOrders.model_validate(
+            {
+                "apiVersion": API_VERSION,
+                "kind": "ShipOrders",
+                "metadata": {"name": name.lower()},
+                "spec": {"shipSymbol": name, **body},
+            }
+        )
+        for name, body in ships.items()
+    }
+
+
+def test_notes_when_a_hauler_and_its_miners_would_not_meet():
+    miner = {"mine": {"waypoint": "A-B-C", "transferToHauler": True, "keep": ["IRON_ORE", "ICE_WATER"]}}
+    assert handover_notes(fleet_of(M=miner, H={"haul": HAUL})) == []
+    [note] = handover_notes(fleet_of(M=miner))
+    assert "no haul orders name that waypoint" in note
+    notes = handover_notes(fleet_of(M=miner, H={"haul": {**HAUL, "waypoint": "A-B-X"}}))
+    assert len(notes) == 2 and "it will wait for cargo" in notes[1]
+    [note] = handover_notes(fleet_of(M=miner, H={"haul": {**HAUL, "goods": ["IRON_ORE"]}}))
+    assert "M keeps ICE_WATER" in note
+
+
+@pytest.mark.parametrize(
+    ("folder", "roles"),
+    [("ore-hauling", ["haul", "mine", "survey+mine"]), ("gas-hauling", ["haul", "siphon"])],
+)
+def test_example_teams_fit_together(folder, roles):
+    result = FileOrdersSource(EXAMPLE.parents[1] / folder).load()
+    assert result.errors == {}
+    assert sorted(o.spec.roles for o in result.orders.values()) == roles
+    assert handover_notes(result.orders) == []
 
 
 def test_defaults_are_filled(tmp_path):
