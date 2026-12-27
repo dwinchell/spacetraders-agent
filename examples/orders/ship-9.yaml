@@ -1,0 +1,14 @@
+# Stage a ship: send it somewhere and have it wait there for its next orders.
+# Replace the park part when you know what it should do. At a place with no
+# market or shipyard it uses no requests while it waits.
+apiVersion: fleet.spacetraders-agent.local/v1alpha1
+kind: ShipOrders
+metadata:
+  name: callsign-9
+  labels:
+    role: staged
+spec:
+  shipSymbol: CALLSIGN-9
+  park:
+    waypoint: X1-AB12-J80
+    checkPricesMinutes: 0      # don't keep checking if this place does have prices

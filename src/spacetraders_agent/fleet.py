@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from spacetraders_agent.behaviors.merchant import Merchant
 from spacetraders_agent.behaviors.miner import Miner
+from spacetraders_agent.behaviors.parked import ParkedShip
 from spacetraders_agent.orders.models import ShipOrders
 from spacetraders_agent.orders.source import OrdersSource, Snapshot
 
@@ -26,6 +27,7 @@ class Fleet:
         *,
         miner_factory: Callable[..., Any] = Miner,
         merchant_factory: Callable[..., Any] = Merchant,
+        parked_factory: Callable[..., Any] = ParkedShip,
         restart_backoff: float = 60.0,
     ) -> None:
         self.source = source
@@ -35,6 +37,7 @@ class Fleet:
         self.prices = prices  # None = each behavior opens the cache in ``store`` itself
         self.miner_factory = miner_factory
         self.merchant_factory = merchant_factory
+        self.parked_factory = parked_factory
         self.restart_backoff = restart_backoff
         self._running: dict[str, tuple[str, asyncio.Task[None]]] = {}
 
@@ -80,6 +83,8 @@ class Fleet:
     def _behavior(self, orders: ShipOrders) -> Any:
         if orders.spec.trade is not None:
             return self.merchant_factory(orders, self.scheduler, self.store, self.prices)
+        if orders.spec.park is not None:
+            return self.parked_factory(orders, self.scheduler, self.store, self.prices)
         return self.miner_factory(orders, self.scheduler, self.store, self.surveys, self.prices)
 
     async def _supervise(self, orders: ShipOrders) -> None:

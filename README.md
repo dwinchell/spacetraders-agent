@@ -15,8 +15,10 @@ This first version has:
 - **Siphon behavior:** a ship can siphon a gas giant and sell the gas to a refinery, in the same loop.
 - **Merchant behavior:** a ship can buy goods at one market and sell them at the next, around a looping route,
   within limits on margin, buy price and sell price.
+- **Park behavior:** a ship can fly to a waypoint and stay there, to keep a market's or shipyard's prices in view
+  or to wait for its next orders.
 - **Shared price cache:** every ship at a market records its prices, and merchants use them to decide what to
-  buy.
+  buy. Ship prices at shipyards are kept the same way.
 - **Scheduler:** the only code that calls the API. A delay heap holds tasks until their cooldown or arrival
   time, a priority queue picks the next ready task, and a rate limiter keeps the account at 2 requests per
   second with the 30-request burst held back for urgent work.
@@ -24,7 +26,7 @@ This first version has:
 ## How it fits together
 
 ```text
-orders/*.yaml --> FileOrdersSource --> Fleet supervisor --> one Miner or Merchant per ship
+orders/*.yaml --> FileOrdersSource --> Fleet supervisor --> one behavior per ship
                                                                   | submit(Task), await result
                                                                   v
                        SpaceTraders API <-- rate limiter <-- ready queue <-- delay queue
@@ -35,16 +37,17 @@ orders/*.yaml --> FileOrdersSource --> Fleet supervisor --> one Miner or Merchan
 - Each ship has at most one task queued or in flight; a behavior awaits the result before deciding again.
 - A behavior keeps the ship's state from API responses (nav, cargo, fuel, cooldown), so it rarely spends a
   request just to look.
-- `decide()` in `behaviors/miner.py` and `behaviors/merchant.py` is a pure function of the ship's facts and its
-  orders. A restart, a crash or an orders change is just a resync followed by `decide()`.
+- `decide()` in each of `behaviors/miner.py`, `merchant.py` and `parked.py` is a pure function of the ship's facts
+  and its orders. A restart, a crash or an orders change is just a resync followed by `decide()`.
 - Waits use durations the server reports, measured on a monotonic clock, because the WSL clock can drift
   after Windows sleeps.
 
 ## ShipOrders
 
 `survey` and `mine` are independent fields: set either one, or both. A ship that siphons gas has a `siphon`
-field instead (see [Siphoning gas](#siphoning-gas)), and a merchant has a `trade` field (see
-[Trading between markets](#trading-between-markets)).
+field instead (see [Siphoning gas](#siphoning-gas)), a merchant has a `trade` field (see
+[Trading between markets](#trading-between-markets)), and a ship that should go somewhere and stay there has a
+`park` field (see [Parking a ship](#parking-a-ship)).
 
 ```yaml
 apiVersion: fleet.spacetraders-agent.local/v1alpha1
@@ -180,6 +183,58 @@ At every stop the ship reads the market, sells, refuels, buys for the next stop,
   know about each other's cargo. The route stays in one system and visits each stop once per lap, and goods
   are bought for the next stop only, not for one further on.
 
+### Parking a ship
+
+```yaml
+spec:
+  shipSymbol: CALLSIGN-7
+  park:                        # any ship can do this, including a probe
+    waypoint: X1-AB12-A1
+    checkPricesMinutes: 5      # default 5; 0 = only once, on arrival
+```
+
+The ship flies to `waypoint` and stays until its orders change. On arrival it looks up what the place has:
+
+- **A market:** it reads the prices into the [shared price cache](#shared-prices), again every
+  `checkPricesMinutes`. Merchants use them too, so a probe at a stop lets a merchant buy for that stop without
+  flying there first. Keep it below the merchants' `maxPriceAgeMinutes`, which is 30 by default.
+- **A shipyard:** it reads the price of each ship for sale, on the same schedule. Buying is up to you; see
+  [Buying a ship](#buying-a-ship).
+- **Neither:** it waits, using no requests. To give a staged ship its job, replace `park` with the new work in its
+  orders file; the running bot picks the change up.
+- **Not charted yet:** the game hides what the place has until a ship charts it, which this order does not do. The
+  ship looks again every `checkPricesMinutes`.
+
+Good to know:
+
+- **Cost:** each check is one request for a market and one for a shipyard, out of 2 per second for the whole
+  account. Ten probes at markets, each checking every 5 minutes, use under 2% of that. Set
+  `priorityClass: scouting` so that ships that earn go first.
+- **Credits:** a parked ship never buys or sells anything. It buys fuel only when its tank is too low for the trip
+  and the place it leaves from sells fuel; otherwise it drifts, which is slow. It does not refuel on arrival.
+- **Docked or in orbit:** it stays in orbit after a flight, and stays docked if it was already docked there.
+- **One system:** the order cannot jump. For a waypoint in another system the ship stays put and `status` says why.
+- **One job per ship:** `park` cannot be combined with other work. `paused: true` is different: a paused ship stops
+  where it is and reads no prices.
+
+### Buying a ship
+
+The game sells a ship only while one of yours is at the shipyard, so park one there first. Then list the prices it
+found, and buy with a request of your own. This spends credits at once:
+
+```bash
+.venv/bin/spacetraders-agent shipyards                   # every shipyard seen so far
+.venv/bin/spacetraders-agent shipyards --type SHIP_PROBE
+
+TOKEN=$(cat ~/.config/spacetraders-agent/token)
+curl -s -X POST https://api.spacetraders.io/v2/my/ships \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"shipType": "SHIP_PROBE", "waypointSymbol": "X1-AB12-A2"}' |
+  jq '.error // {ship: .data.ship.symbol, price: .data.transaction.price, credits: .data.agent.credits}'
+```
+
+The new ship does nothing until it has an orders file.
+
 ### Shared prices
 
 The game shows a market's prices only while one of your ships is there. Every ship that reads a market,
@@ -191,6 +246,8 @@ prices fresh. Only the latest prices are kept, with their age. A server reset cl
 .venv/bin/spacetraders-agent prices --good IRON          # one good at every market
 .venv/bin/spacetraders-agent prices --waypoint X1-AB12-A1
 ```
+
+To see a market's prices without trading there, [park a ship](#parking-a-ship) at it.
 
 ## Logs
 
@@ -220,12 +277,19 @@ CALLSIGN-5 sell IRON 20 @ 78 = 1560 cr, profit 760 (paid 800); credits 177160 (t
 CALLSIGN-5 lap 2: sold 60 units for 4800 cr, goods 2500 cr, fuel 144 cr, profit 2156 cr
 ```
 
+A parked ship logs one line for each reading:
+
+```text
+CALLSIGN-7 get_market at X1-AB12-A1: 9 goods priced, 3 new or changed (timeout 120s)
+CALLSIGN-8 get_shipyard at X1-AB12-A2: SHIP_PROBE 25000, SHIP_MINING_DRONE 41000 (timeout 120s)
+```
+
 The `apiVersion` group is a placeholder; change `API_GROUP` in `src/spacetraders_agent/orders/models.py`
 before creating the CRD. Unknown fields are rejected, as a CRD schema would. A file that stops validating is
 logged and the ship keeps its last valid orders.
 
 See [`examples/orders/`](examples/orders/) for ready-to-edit files: survey and mine, survey only, mine
-only, siphon, and trade.
+only, siphon, trade, and three for `park`: at a market, at a shipyard, and staged for later.
 
 ## Running on Fedora in WSL
 
@@ -250,6 +314,7 @@ $EDITOR orders/ship-1.yaml
 .venv/bin/spacetraders-agent status          # last recorded phase per ship
 .venv/bin/spacetraders-agent surveys         # stored surveys and what they yielded
 .venv/bin/spacetraders-agent prices          # last known market prices
+.venv/bin/spacetraders-agent shipyards       # last known ship prices
 ```
 
 ### As a systemd user service
@@ -282,7 +347,7 @@ next start.
 ```
 
 The scheduler, limiter, queue, orders loader, survey store, price cache and every behavior's decisions are
-tested without network access. The merchant also flies whole laps against a small simulated game.
+tested without network access. Merchants and parked ships also fly in a small simulated game.
 
 ## Layout
 
@@ -300,8 +365,10 @@ src/spacetraders_agent/
   behaviors/base.py    ship state and the step loop every behavior shares
   behaviors/miner.py   survey, mine and siphon decisions and runtime
   behaviors/merchant.py trade decisions and runtime
+  behaviors/parked.py  park decisions and runtime
   surveys.py           shared survey store (SQLite)
   prices.py            shared market price cache (SQLite)
+  shipyards.py         shared shipyard price cache (SQLite)
   costs.py             what each ship paid for its cargo (SQLite)
   state/store.py       SQLite: status, events, metadata
   fleet.py             one behavior per ShipOrders

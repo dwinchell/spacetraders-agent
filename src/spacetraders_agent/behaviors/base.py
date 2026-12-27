@@ -58,6 +58,8 @@ class Phase(StrEnum):
     REFUEL = "Refueling"
     CHECK_PRICES = "CheckingPrices"
     BUY = "Buying"
+    GO_TO_WAYPOINT = "GoingToWaypoint"
+    PARKED = "Parked"
     IDLE = "Idle"
     ERROR = "Error"
 
@@ -361,8 +363,9 @@ class ShipBehavior:
         if action == "get_shipyard":
             yard = Shipyard.model_validate(data)
             self.shipyards.record(yard, self.wall_clock(), self.symbol)
-            ships = ", ".join(f"{s.type} {s.purchase_price}" for s in sorted(yard.ships, key=lambda s: s.purchase_price))
-            return f"at {facts.waypoint}: {ships or 'no prices'}"
+            cheapest_first = sorted(yard.ships, key=lambda s: s.purchase_price)
+            prices = ", ".join(f"{s.type} {s.purchase_price}" for s in cheapest_first)
+            return f"at {facts.waypoint}: {prices or 'no prices'}"
         if action == "get_waypoint":
             return f"at {facts.waypoint}"
         if action == "refuel":

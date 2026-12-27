@@ -1,0 +1,14 @@
+# Park at a market, so you can see its prices. A probe is enough.
+# List what it finds with: spacetraders-agent prices --waypoint X1-AB12-A1
+apiVersion: fleet.spacetraders-agent.local/v1alpha1
+kind: ShipOrders
+metadata:
+  name: callsign-7
+  labels:
+    role: price-watcher
+spec:
+  shipSymbol: CALLSIGN-7
+  priorityClass: scouting      # ships that earn go first when requests run short
+  park:
+    waypoint: X1-AB12-A1
+    checkPricesMinutes: 5      # one request each time; 0 = only once, on arrival

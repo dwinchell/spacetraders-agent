@@ -20,6 +20,7 @@ API_VERSION = f"{API_GROUP}/v1alpha1"
 KIND = "ShipOrders"
 
 _PERCENT = re.compile(r"^\d+(\.\d+)?%$")
+_WAYPOINT = re.compile(r"^[^-\s]+-[^-\s]+-[^-\s]+$")
 _DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 
 
@@ -150,8 +151,31 @@ class TradeSpec(Strict):
         return self.route[(self.route.index(waypoint) + 1) % len(self.route)]
 
 
+class ParkSpec(Strict):
+    """Fly to a waypoint and stay there. Any ship can do this, including a probe."""
+
+    waypoint: str
+    # While parked at a market or shipyard, read its prices again this often.
+    # 0 = only once, on arrival.
+    check_prices_minutes: float = Field(5.0, ge=0.0)
+
+    @field_validator("waypoint")
+    @classmethod
+    def _whole_symbol(cls, value: str) -> str:
+        if not _WAYPOINT.match(value):
+            raise ValueError("must be a full waypoint symbol, such as X1-AB12-A1")
+        return value
+
+    @field_validator("check_prices_minutes")
+    @classmethod
+    def _not_too_often(cls, value: float) -> float:
+        if 0 < value < 1:
+            raise ValueError("must be 0 (only on arrival) or at least 1, because every check uses up a request")
+        return value
+
+
 class ShipOrdersSpec(Strict):
-    """What one ship does: ``survey``, ``mine``, both of those, ``siphon`` or ``trade``."""
+    """What one ship does: ``survey``, ``mine``, both of those, ``siphon``, ``trade`` or ``park``."""
 
     ship_symbol: str = Field(min_length=1)
     paused: bool = False
@@ -161,9 +185,14 @@ class ShipOrdersSpec(Strict):
     mine: MineSpec | None = None
     siphon: SiphonSpec | None = None
     trade: TradeSpec | None = None
+    park: ParkSpec | None = None
 
     @model_validator(mode="after")
     def _check_work(self) -> ShipOrdersSpec:
+        if self.park is not None:
+            if self.survey is not None or self.mine is not None or self.siphon is not None or self.trade is not None:
+                raise ValueError("spec.park cannot be combined with other work: a parked ship stays where it is")
+            return self
         if self.trade is not None:
             if self.survey is not None or self.mine is not None or self.siphon is not None:
                 raise ValueError(
@@ -177,7 +206,7 @@ class ShipOrdersSpec(Strict):
                 raise ValueError("spec.siphon cannot be combined with spec.survey or spec.mine; use a separate ship")
             return self
         if self.survey is None and self.mine is None:
-            raise ValueError("set spec.survey, spec.mine or both, or spec.siphon, or spec.trade")
+            raise ValueError("set spec.survey, spec.mine or both, or spec.siphon, or spec.trade, or spec.park")
         if self.survey is not None:
             if self.mine is None:
                 if not self.survey.waypoint:
@@ -190,13 +219,19 @@ class ShipOrdersSpec(Strict):
 
     @property
     def roles(self) -> str:
-        """``survey``, ``mine``, ``survey+mine``, ``siphon`` or ``trade``, for logs and status."""
-        parts = (("survey", self.survey), ("mine", self.mine), ("siphon", self.siphon), ("trade", self.trade))
+        """``survey``, ``mine``, ``survey+mine``, ``siphon``, ``trade`` or ``park``, for logs and status."""
+        parts = (
+            ("survey", self.survey),
+            ("mine", self.mine),
+            ("siphon", self.siphon),
+            ("trade", self.trade),
+            ("park", self.park),
+        )
         return "+".join(name for name, part in parts if part is not None)
 
     @property
     def gather(self) -> MineSpec | SiphonSpec | None:
-        """The part that fills the hold and sells it, or None for a ship that only surveys or trades."""
+        """The part that fills the hold and sells it, or None for a ship that does neither."""
         return self.mine or self.siphon
 
     @property
@@ -205,6 +240,8 @@ class ShipOrdersSpec(Strict):
             return self.gather.waypoint
         if self.trade is not None:
             return self.trade.route[0]
+        if self.park is not None:
+            return self.park.waypoint
         assert self.survey is not None and self.survey.waypoint
         return self.survey.waypoint
 

@@ -1,0 +1,15 @@
+# Park at a shipyard, so you can buy ships there: the game asks for one of your
+# ships to be present. The parked ship only reads the prices; it never buys.
+# List what it finds with: spacetraders-agent shipyards --waypoint X1-AB12-A2
+apiVersion: fleet.spacetraders-agent.local/v1alpha1
+kind: ShipOrders
+metadata:
+  name: callsign-8
+  labels:
+    role: shipyard-watcher
+spec:
+  shipSymbol: CALLSIGN-8
+  priorityClass: scouting
+  park:
+    waypoint: X1-AB12-A2
+    checkPricesMinutes: 10
