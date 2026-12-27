@@ -99,6 +99,50 @@ def test_survey_settings_are_rejected_for_siphon():
         spec_of({"siphon": {**SIPHON, "useSurveys": True}})
 
 
+TRADE = {"route": ["A-B-C", "A-B-D"]}
+
+
+def test_trade_orders_and_their_defaults():
+    s = spec_of({"trade": TRADE})
+    assert s.roles == "trade"
+    assert s.work_waypoint == "A-B-C"
+    assert s.gather is None
+    assert (s.trade.goods, s.trade.min_margin, s.trade.max_buy_price, s.trade.min_sell_price) == ([], 1, None, None)
+    assert (s.trade.max_price_age_minutes, s.trade.max_lots_per_good, s.trade.sell_at_loss) == (30, 2, False)
+    assert s.trade.next_stop("A-B-D") == "A-B-C"
+
+
+def test_trade_good_limits_fall_back_to_the_general_ones():
+    limits = {"maxBuyPrice": 100, "minMargin": "15%", "goodLimits": {"IRON": {"minMargin": 5}}}
+    iron = spec_of({"trade": {**TRADE, **limits}}).trade.limits_for("IRON")
+    assert (iron.min_margin, iron.max_buy_price, iron.min_sell_price) == (5, 100, None)
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        ({"route": ["A-B-C"]}, "at least 2"),
+        ({"route": ["A-B-C", "A-B-D", "A-B-C"]}, "twice"),
+        ({"route": ["A-B-C", "A-X-D"]}, "one system"),
+        ({"minMargin": "15"}, "percentage"),
+        ({"minMargin": -1}, "negative"),
+        ({"maxBuyPrice": 0}, "maxBuyPrice"),
+        ({"maxPriceAgeMinutes": 0}, "maxPriceAgeMinutes"),
+        ({"goods": ["IRON"], "goodLimits": {"GOLD": {"minMargin": 1}}}, "GOLD"),
+        ({"goodLimits": {"GOLD": {"margin": 1}}}, "margin"),
+    ],
+)
+def test_bad_trade_orders_are_rejected(change, problem):
+    with pytest.raises(ValidationError, match=problem):
+        spec_of({"trade": {**TRADE, **change}})
+
+
+@pytest.mark.parametrize("other", [{"survey": {"waypoint": "A-B-C"}}, {"siphon": SIPHON}])
+def test_trade_cannot_be_combined_with_other_work(other):
+    with pytest.raises(ValidationError, match="spec.trade cannot be combined"):
+        spec_of({"trade": TRADE, **other})
+
+
 def test_defaults_are_filled(tmp_path):
     write(tmp_path, "a.yaml", VALID)
     orders = FileOrdersSource(tmp_path).load().orders["SHIP-2"]

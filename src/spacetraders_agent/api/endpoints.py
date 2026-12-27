@@ -101,13 +101,17 @@ def sell(ship: str, symbol: str, units: int, priority: Priority) -> Task:
     return _ship_task(ship, "sell", "POST", "sell", priority, body={"symbol": symbol, "units": units})
 
 
+def buy(ship: str, symbol: str, units: int, priority: Priority) -> Task:
+    return _ship_task(ship, "buy", "POST", "purchase", priority, body={"symbol": symbol, "units": units})
+
+
 def refuel(ship: str, priority: Priority) -> Task:
     return _ship_task(ship, "refuel", "POST", "refuel", priority, body={})
 
 
 def get_market(ship: str, waypoint: str, priority: Priority) -> Task:
-    # Tied to the ship so it obeys the one-task-per-ship rule; prices are only
-    # visible while one of our ships is at the waypoint.
+    # Tied to the ship so it obeys the one-task-per-ship rule. The waypoint can
+    # be anywhere, but prices are only visible while one of our ships is there.
     return Task(
         ship=ship,
         op="get_market",

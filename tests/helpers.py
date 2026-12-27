@@ -4,13 +4,22 @@ from __future__ import annotations
 
 from spacetraders_agent.api.models import Cargo, CargoItem, Contract, Fuel, Market
 from spacetraders_agent.behaviors.miner import ShipFacts
-from spacetraders_agent.orders.models import API_VERSION, MineSpec, ShipOrders, ShipOrdersSpec, SiphonSpec, SurveySpec
+from spacetraders_agent.orders.models import (
+    API_VERSION,
+    MineSpec,
+    ShipOrders,
+    ShipOrdersSpec,
+    SiphonSpec,
+    SurveySpec,
+    TradeSpec,
+)
 
 FIELD = "X1-AB12-B7"
 MARKET = "X1-AB12-B6"
 DROP = "X1-AB12-H1"
 GAS_GIANT = "X1-AB12-C40"
 REFINERY = "X1-AB12-F50"
+STOP_A, STOP_B, STOP_C = "X1-AB12-A1", "X1-AB12-B2", "X1-AB12-C3"
 
 
 def facts(
@@ -53,6 +62,10 @@ def siphon_spec(**overrides):
     return SiphonSpec(**base)
 
 
+def trade_spec(**overrides):
+    return TradeSpec(**{"route": [STOP_A, STOP_B], **overrides})
+
+
 def ship_spec(mine=None, survey=None, **overrides):
     """ShipOrdersSpec with the given mine and survey parts (mine defaults to spec())."""
     return ShipOrdersSpec(ship_symbol="SHIP-1", mine=mine, survey=survey, **overrides)
@@ -76,6 +89,32 @@ def orders(mine=True, survey=None, siphon=None, **mine_overrides):
     return ShipOrders.model_validate(
         {"apiVersion": API_VERSION, "kind": "ShipOrders", "metadata": {"name": "ship-1"}, "spec": body}
     )
+
+
+def trade_market(waypoint, **goods):
+    """A market response. Each good is (type, buy price, sell price[, trade volume])."""
+    rows = {symbol: (*good, 20)[:4] for symbol, good in goods.items()}
+
+    def listed(kind):
+        return [{"symbol": symbol} for symbol, row in rows.items() if row[0] == kind]
+
+    return {
+        "symbol": waypoint,
+        "imports": listed("IMPORT"),
+        "exports": listed("EXPORT"),
+        "exchange": listed("EXCHANGE"),
+        "tradeGoods": [
+            {
+                "symbol": symbol,
+                "type": kind,
+                "tradeVolume": volume,
+                "supply": "MODERATE",
+                "purchasePrice": buy,
+                "sellPrice": sell,
+            }
+            for symbol, (kind, buy, sell, volume) in rows.items()
+        ],
+    }
 
 
 def market(goods):

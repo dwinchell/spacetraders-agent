@@ -4,6 +4,7 @@
     spacetraders-agent run --orders ./orders
     spacetraders-agent status
     spacetraders-agent surveys [--waypoint X1-AB12-B7] [--all]
+    spacetraders-agent prices [--waypoint X1-AB12-A1] [--good IRON]
 """
 
 from __future__ import annotations
@@ -17,14 +18,17 @@ import os
 import signal
 import stat
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from spacetraders_agent.api import endpoints
 from spacetraders_agent.api.client import DEFAULT_BASE_URL, HttpTransport
 from spacetraders_agent.api.errors import AuthError, TransportError
+from spacetraders_agent.costs import CostBook
 from spacetraders_agent.fleet import Fleet
 from spacetraders_agent.logging_setup import setup_logging
 from spacetraders_agent.orders.source import FileOrdersSource
+from spacetraders_agent.prices import PriceCache
 from spacetraders_agent.sched.scheduler import Scheduler
 from spacetraders_agent.state.store import Store
 from spacetraders_agent.surveys import SurveyStore, deposit_counts
@@ -88,6 +92,26 @@ def cmd_surveys(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_prices(args: argparse.Namespace) -> int:
+    store = Store(args.db)
+    shown = 0
+    for view in PriceCache(store.connection).views(datetime.now(timezone.utc)):
+        if (args.waypoint and view.waypoint != args.waypoint) or view.age is None:
+            continue
+        for p in view.prices.values():
+            if args.good and p.symbol != args.good:
+                continue
+            shown += 1
+            print(
+                f"{view.waypoint:<14} {p.symbol:<24} {p.type:<8} buy {p.purchase_price:>7}  sell {p.sell_price:>7}"
+                f"  volume {p.trade_volume:>4}  {p.supply:<9} {view.age / 60:.0f} min ago by {view.priced_by or '?'}"
+            )
+    if not shown:
+        print("no prices stored")
+    store.close()
+    return 0
+
+
 async def preflight(scheduler: Scheduler, store: Store) -> None:
     try:
         status = await scheduler.submit(endpoints.get_status())
@@ -97,6 +121,9 @@ async def preflight(scheduler: Scheduler, store: Store) -> None:
     known = store.get_meta("reset_date")
     if known and reset_date and known != reset_date:
         log.warning("server reset detected (last reset was %s, now %s); old ships are gone", known, reset_date)
+        # The new game has new markets and an empty fleet.
+        PriceCache(store.connection).clear()
+        CostBook(store.connection).clear()
     if reset_date:
         store.set_meta("reset_date", reset_date)
     next_reset = (status.get("serverResets") or {}).get("next")
@@ -132,7 +159,8 @@ async def run_bot(args: argparse.Namespace) -> int:
     store = Store(args.db)
     scheduler = Scheduler(transport, max_in_flight=args.max_in_flight)
     surveys = SurveyStore(store.connection)
-    fleet = Fleet(FileOrdersSource(args.orders, poll_interval=args.poll_interval), scheduler, store, surveys)
+    prices = PriceCache(store.connection)
+    fleet = Fleet(FileOrdersSource(args.orders, poll_interval=args.poll_interval), scheduler, store, surveys, prices)
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -182,6 +210,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_surveys.add_argument("--waypoint", help="only this asteroid")
     p_surveys.add_argument("--all", action="store_true", help="include expired, exhausted and rejected surveys")
     p_surveys.set_defaults(func=cmd_surveys)
+
+    p_prices = sub.add_parser("prices", help="list the last known market prices, seen by any ship")
+    p_prices.add_argument("--db", type=Path, default=DEFAULT_DB)
+    p_prices.add_argument("--waypoint", help="only this market")
+    p_prices.add_argument("--good", help="only this good, such as IRON")
+    p_prices.set_defaults(func=cmd_prices)
 
     p_run = sub.add_parser("run", help="run the bot")
     p_run.add_argument("--orders", type=Path, default=Path("orders"))

@@ -13,6 +13,10 @@ This first version has:
   delivers contract goods to the contract's destination, sells everything else at the orders' sell market
   whatever the price, refuels, and repeats.
 - **Siphon behavior:** a ship can siphon a gas giant and sell the gas to a refinery, in the same loop.
+- **Merchant behavior:** a ship can buy goods at one market and sell them at the next, around a looping route,
+  within limits on margin, buy price and sell price.
+- **Shared price cache:** every ship at a market records its prices, and merchants use them to decide what to
+  buy.
 - **Scheduler:** the only code that calls the API. A delay heap holds tasks until their cooldown or arrival
   time, a priority queue picks the next ready task, and a rate limiter keeps the account at 2 requests per
   second with the 30-request burst held back for urgent work.
@@ -20,26 +24,27 @@ This first version has:
 ## How it fits together
 
 ```text
-orders/*.yaml --> FileOrdersSource --> Fleet supervisor --> one Miner coroutine per ship
+orders/*.yaml --> FileOrdersSource --> Fleet supervisor --> one Miner or Merchant per ship
                                                                   | submit(Task), await result
                                                                   v
                        SpaceTraders API <-- rate limiter <-- ready queue <-- delay queue
                                                                   |
-                                                         SQLite: status, events
+                                                         SQLite: status, events, surveys, prices
 ```
 
-- Each ship has at most one task queued or in flight; a miner awaits the result before deciding again.
-- The miner keeps the ship's state from API responses (nav, cargo, fuel, cooldown), so it rarely spends a
+- Each ship has at most one task queued or in flight; a behavior awaits the result before deciding again.
+- A behavior keeps the ship's state from API responses (nav, cargo, fuel, cooldown), so it rarely spends a
   request just to look.
-- `decide()` in `behaviors/miner.py` is a pure function of the ship's facts and its orders. A restart, a
-  crash or an orders change is just a resync followed by `decide()`.
+- `decide()` in `behaviors/miner.py` and `behaviors/merchant.py` is a pure function of the ship's facts and its
+  orders. A restart, a crash or an orders change is just a resync followed by `decide()`.
 - Waits use durations the server reports, measured on a monotonic clock, because the WSL clock can drift
   after Windows sleeps.
 
 ## ShipOrders
 
 `survey` and `mine` are independent fields: set either one, or both. A ship that siphons gas has a `siphon`
-field instead (see [Siphoning gas](#siphoning-gas)).
+field instead (see [Siphoning gas](#siphoning-gas)), and a merchant has a `trade` field (see
+[Trading between markets](#trading-between-markets)).
 
 ```yaml
 apiVersion: fleet.spacetraders-agent.local/v1alpha1
@@ -124,6 +129,61 @@ done
 
 A `SHIP_SIPHON_DRONE` from a shipyard should come with both parts; check `mounts` and `modules` on the ship.
 
+### Trading between markets
+
+```yaml
+spec:
+  shipSymbol: CALLSIGN-5
+  trade:                       # needs a cargo hold
+    route: [X1-AB12-D41, X1-AB12-F50, X1-AB12-A1]   # two or more markets, then back to the first
+    goods: [IRON, CLOTHING]    # empty = everything a stop exports and the next one imports
+    minMargin: "15%"           # of the buy price; or whole credits per unit, such as 25. Default 1
+    maxBuyPrice: 2000          # per unit; default no limit
+    minSellPrice: 40           # per unit; default no limit
+    goodLimits:                # optional; different limits for one good
+      IRON: {maxBuyPrice: 90, minMargin: 10}
+    maxPriceAgeMinutes: 30     # older prices count as unknown
+    maxLotsPerGood: 2          # carry at most this many of the next stop's trade volumes of one good
+    sellAtLoss: false
+    refuelBelowFraction: 0.5
+```
+
+At every stop the ship reads the market, sells, refuels, buys for the next stop, and flies on.
+
+- **Buying:** a good is bought only if its price is at most `maxBuyPrice`, the next stop is known to pay at
+  least `minSellPrice`, and the difference is at least `minMargin`. The best margin per unit goes first. The
+  market is read again before each further purchase of the same good, because a purchase raises its price.
+- **Margin:** the next stop's last known sell price minus the price here, per unit. Fuel is not included; the
+  lap line in the log shows it. The margin decides what is bought, not what is sold: the price can drop while
+  the ship is on its way.
+- **Selling:** goods sell at the first stop that pays at least `minSellPrice` and at least what they cost.
+  Anything else stays in the hold and is offered again at later stops. If no stop is known to pay enough and
+  there is nothing to buy, the ship waits and looks again every minute. To get rid of such cargo, set
+  `sellAtLoss: true` or lower `minSellPrice`; the running bot picks the change up.
+- **Checking prices first:** if the next stop's prices are unknown or older than `maxPriceAgeMinutes`, the ship
+  asks for them, which works when another of your ships is there. If none is, it flies on without buying and
+  reads them on arrival. So the first lap may only collect prices. Keep `maxPriceAgeMinutes` above the time a
+  lap takes, or the ship never buys; the log warns about this.
+- **`maxLotsPerGood`:** a market's trade volume is the most it takes in one sale, and each sale lowers its
+  price. Raise this to fill a large hold with one good.
+- **Goods:** the default leaves out exchange goods, fuel and antimatter. Name them in `goods` to trade them.
+  Other cargo already in the hold is sold too, whether or not it is in `goods`.
+- **Not covered:** there is no limit on the total spent, so a merchant can use all your credits (it refuels
+  first). Two merchants on one route do not know about each other's cargo. The route stays in one system and
+  visits each stop once per lap, and goods are bought for the next stop only, not for one further on.
+
+### Shared prices
+
+The game shows a market's prices only while one of your ships is there. Every ship that reads a market,
+whatever its orders, stores the prices in the state database, so a miner selling at a market keeps a merchant's
+prices fresh. Only the latest prices are kept, with their age. A server reset clears them.
+
+```bash
+.venv/bin/spacetraders-agent prices                      # everything known
+.venv/bin/spacetraders-agent prices --good IRON          # one good at every market
+.venv/bin/spacetraders-agent prices --waypoint X1-AB12-A1
+```
+
 ## Logs
 
 Each API call gets one info line when it finishes, ending with the timeout it was given. A call that has not
@@ -143,12 +203,21 @@ Profit on a sale is the sale price minus a fuel cost: the fuel bought on the shi
 by the units it sold on that trip. The first trip after a start shows `profit ?` because there is no
 earlier trip to go by. The cycle line shows the real fuel cost of the trip that just ended.
 
+A merchant's profit on a sale is the sale price minus what it paid, before fuel:
+
+```text
+CALLSIGN-5 check_market X1-AB12-F50 from here: no prices, none of our ships is there (timeout 120s)
+CALLSIGN-5 buy IRON 20 @ 40 = 800 cr, expect 80 at X1-AB12-F50 (margin 40); credits 175600 (timeout 120s)
+CALLSIGN-5 sell IRON 20 @ 78 = 1560 cr, profit 760 (paid 800); credits 177160 (timeout 120s)
+CALLSIGN-5 lap 2: sold 60 units for 4800 cr, goods 2500 cr, fuel 144 cr, profit 2156 cr
+```
+
 The `apiVersion` group is a placeholder; change `API_GROUP` in `src/spacetraders_agent/orders/models.py`
 before creating the CRD. Unknown fields are rejected, as a CRD schema would. A file that stops validating is
 logged and the ship keeps its last valid orders.
 
 See [`examples/orders/`](examples/orders/) for ready-to-edit files: survey and mine, survey only, mine
-only, and siphon.
+only, siphon, and trade.
 
 ## Running on Fedora in WSL
 
@@ -172,6 +241,7 @@ $EDITOR orders/ship-1.yaml
 .venv/bin/spacetraders-agent --plain-logs run --orders orders
 .venv/bin/spacetraders-agent status          # last recorded phase per ship
 .venv/bin/spacetraders-agent surveys         # stored surveys and what they yielded
+.venv/bin/spacetraders-agent prices          # last known market prices
 ```
 
 ### As a systemd user service
@@ -203,8 +273,8 @@ next start.
 .venv/bin/pytest
 ```
 
-The scheduler, limiter, queue, orders loader, survey store and the survey, mine and siphon decisions are
-tested without network access.
+The scheduler, limiter, queue, orders loader, survey store, price cache and every behavior's decisions are
+tested without network access. The merchant also flies whole laps against a small simulated game.
 
 ## Layout
 
@@ -219,8 +289,12 @@ src/spacetraders_agent/
   sched/scheduler.py   dispatch loop
   orders/models.py     ShipOrders schema (source of truth for the CRD)
   orders/source.py     FileOrdersSource; K8sOrdersSource later
+  behaviors/base.py    ship state and the step loop every behavior shares
   behaviors/miner.py   survey, mine and siphon decisions and runtime
+  behaviors/merchant.py trade decisions and runtime
   surveys.py           shared survey store (SQLite)
+  prices.py            shared market price cache (SQLite)
+  costs.py             what each ship paid for its cargo (SQLite)
   state/store.py       SQLite: status, events, metadata
   fleet.py             one behavior per ShipOrders
   main.py              CLI

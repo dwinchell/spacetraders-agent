@@ -7,6 +7,7 @@ import contextlib
 import logging
 from typing import Any, Callable
 
+from spacetraders_agent.behaviors.merchant import Merchant
 from spacetraders_agent.behaviors.miner import Miner
 from spacetraders_agent.orders.models import ShipOrders
 from spacetraders_agent.orders.source import OrdersSource, Snapshot
@@ -21,15 +22,19 @@ class Fleet:
         scheduler: Any,
         store: Any,
         surveys: Any,
+        prices: Any = None,
         *,
         miner_factory: Callable[..., Any] = Miner,
+        merchant_factory: Callable[..., Any] = Merchant,
         restart_backoff: float = 60.0,
     ) -> None:
         self.source = source
         self.scheduler = scheduler
         self.store = store
         self.surveys = surveys
+        self.prices = prices  # None = each behavior opens the cache in ``store`` itself
         self.miner_factory = miner_factory
+        self.merchant_factory = merchant_factory
         self.restart_backoff = restart_backoff
         self._running: dict[str, tuple[str, asyncio.Task[None]]] = {}
 
@@ -72,11 +77,16 @@ class Fleet:
         task = asyncio.create_task(self._supervise(orders), name=f"{orders.spec.roles}-{ship}")
         self._running[ship] = (spec_hash, task)
 
+    def _behavior(self, orders: ShipOrders) -> Any:
+        if orders.spec.trade is not None:
+            return self.merchant_factory(orders, self.scheduler, self.store, self.prices)
+        return self.miner_factory(orders, self.scheduler, self.store, self.surveys, self.prices)
+
     async def _supervise(self, orders: ShipOrders) -> None:
         ship = orders.spec.ship_symbol
         while True:
             try:
-                behavior = self.miner_factory(orders, self.scheduler, self.store, self.surveys)
+                behavior = self._behavior(orders)
                 await behavior.run()
             except asyncio.CancelledError:
                 raise

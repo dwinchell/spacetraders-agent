@@ -88,8 +88,17 @@ class MarketTradeGood(ApiModel):
     sell_price: int
 
 
-class Market(ApiModel):
+class TradeGoodRef(ApiModel):
     symbol: str
+
+
+class Market(ApiModel):
+    """The goods lists are always visible; ``trade_goods`` only while a ship of ours is there."""
+
+    symbol: str
+    imports: list[TradeGoodRef] = []
+    exports: list[TradeGoodRef] = []
+    exchange: list[TradeGoodRef] = []
     trade_goods: list[MarketTradeGood] = []
 
 

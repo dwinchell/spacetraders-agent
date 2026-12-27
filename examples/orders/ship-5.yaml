@@ -1,0 +1,24 @@
+# Merchant: buy at each stop what the next stop pays more for, and loop.
+# Any ship with a cargo hold can do this.
+apiVersion: fleet.spacetraders-agent.local/v1alpha1
+kind: ShipOrders
+metadata:
+  name: callsign-5
+  labels:
+    role: merchant
+spec:
+  shipSymbol: CALLSIGN-5
+  trade:
+    # Buy at D41 for F50, at F50 for A1, at A1 for D41, and so on. Two stops work too.
+    route: [X1-AB12-D41, X1-AB12-F50, X1-AB12-A1]
+    # Leave goods out to trade everything a stop exports and the next one imports.
+    goods: [IRON, FERTILIZERS, CLOTHING]
+    minMargin: "15%"           # of the buy price; or whole credits per unit, such as 25
+    maxBuyPrice: 2000          # per unit
+    minSellPrice: 40           # per unit
+    maxPriceAgeMinutes: 30     # check the next stop again before buying on older prices
+    # Different limits for one good; anything left out uses the ones above.
+    # goodLimits:
+    #   IRON:
+    #     maxBuyPrice: 90
+    #     minMargin: 10

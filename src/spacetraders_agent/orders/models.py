@@ -9,9 +9,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 # Placeholder group: rename before creating the CRD (hard to change afterwards).
@@ -19,6 +19,7 @@ API_GROUP = "fleet.spacetraders-agent.local"
 API_VERSION = f"{API_GROUP}/v1alpha1"
 KIND = "ShipOrders"
 
+_PERCENT = re.compile(r"^\d+(\.\d+)?%$")
 _DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 
 
@@ -76,8 +77,77 @@ class SiphonSpec(GatherSpec):
     """
 
 
+def _check_margin(value: int | str | None) -> int | str | None:
+    if isinstance(value, str) and not _PERCENT.match(value):
+        raise ValueError('must be whole credits per unit, such as 25, or a percentage of the buy price, such as "15%"')
+    if isinstance(value, int) and value < 0:
+        raise ValueError("must not be negative")
+    return value
+
+
+# Credits per unit, or a percentage of the buy price (Kubernetes int-or-string style).
+Margin = Annotated[int | str, AfterValidator(_check_margin)]
+
+
+class PriceLimits(Strict):
+    """Per-unit limits for one good. An unset field falls back to the ``trade`` one."""
+
+    min_margin: Margin | None = None
+    max_buy_price: int | None = Field(default=None, ge=1)
+    min_sell_price: int | None = Field(default=None, ge=1)
+
+
+class TradeSpec(Strict):
+    """Buy low at one stop, sell high at the next, and loop. Needs a cargo hold."""
+
+    # Markets in visiting order; after the last one the ship returns to the first.
+    route: list[str] = Field(min_length=2)
+    # Goods to buy; empty = whatever a stop exports and the next one imports.
+    goods: list[str] = []
+
+    # A purchase must satisfy all three, judged by the next stop's known price.
+    min_margin: Margin = 1  # expected sell price minus buy price, before fuel
+    max_buy_price: int | None = Field(default=None, ge=1)
+    min_sell_price: int | None = Field(default=None, ge=1)  # also checked again when selling
+    good_limits: dict[str, PriceLimits] = {}
+
+    # Older prices count as unknown, and the next stop is checked before buying.
+    max_price_age_minutes: float = Field(30.0, gt=0.0)
+    # Each sale of a good lowers its price, so carry at most this many of the
+    # next stop's trade volumes of any one good.
+    max_lots_per_good: int = Field(2, ge=1)
+    # False = keep goods that would sell for less than they cost.
+    sell_at_loss: bool = False
+    refuel_below_fraction: float = Field(0.5, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _check_route(self) -> TradeSpec:
+        if len(set(self.route)) != len(self.route):
+            # The ship works out its place on the route from where it is.
+            raise ValueError("spec.trade.route must not list a waypoint twice; it already loops back to the start")
+        systems = {stop.rpartition("-")[0] for stop in self.route}
+        if len(systems) > 1:
+            raise ValueError(f"spec.trade.route must stay in one system, found {', '.join(sorted(systems))}")
+        unknown = set(self.good_limits) - set(self.goods)
+        if self.goods and unknown:
+            raise ValueError(f"spec.trade.goodLimits names goods that are not in goods: {', '.join(sorted(unknown))}")
+        return self
+
+    def limits_for(self, symbol: str) -> PriceLimits:
+        """The limits for one good, with the ``trade`` defaults filled in."""
+        own = self.good_limits.get(symbol, PriceLimits())
+        return PriceLimits(
+            min_margin=self.min_margin if own.min_margin is None else own.min_margin,
+            max_buy_price=self.max_buy_price if own.max_buy_price is None else own.max_buy_price,
+            min_sell_price=self.min_sell_price if own.min_sell_price is None else own.min_sell_price,
+        )
+
+    def next_stop(self, waypoint: str) -> str:
+        return self.route[(self.route.index(waypoint) + 1) % len(self.route)]
+
+
 class ShipOrdersSpec(Strict):
-    """What one ship does: ``survey``, ``mine``, both of those, or ``siphon``."""
+    """What one ship does: ``survey``, ``mine``, both of those, ``siphon`` or ``trade``."""
 
     ship_symbol: str = Field(min_length=1)
     paused: bool = False
@@ -86,9 +156,16 @@ class ShipOrdersSpec(Strict):
     survey: SurveySpec | None = None
     mine: MineSpec | None = None
     siphon: SiphonSpec | None = None
+    trade: TradeSpec | None = None
 
     @model_validator(mode="after")
     def _check_work(self) -> ShipOrdersSpec:
+        if self.trade is not None:
+            if self.survey is not None or self.mine is not None or self.siphon is not None:
+                raise ValueError(
+                    "spec.trade cannot be combined with spec.survey, spec.mine or spec.siphon; use a separate ship"
+                )
+            return self
         if self.siphon is not None:
             # Asteroids and gas giants are different places, and surveys only
             # apply to mining, so one ship does one or the other.
@@ -96,7 +173,7 @@ class ShipOrdersSpec(Strict):
                 raise ValueError("spec.siphon cannot be combined with spec.survey or spec.mine; use a separate ship")
             return self
         if self.survey is None and self.mine is None:
-            raise ValueError("set spec.survey, spec.mine or both, or spec.siphon")
+            raise ValueError("set spec.survey, spec.mine or both, or spec.siphon, or spec.trade")
         if self.survey is not None:
             if self.mine is None:
                 if not self.survey.waypoint:
@@ -109,19 +186,21 @@ class ShipOrdersSpec(Strict):
 
     @property
     def roles(self) -> str:
-        """``survey``, ``mine``, ``survey+mine`` or ``siphon``, for logs and status."""
-        parts = (("survey", self.survey), ("mine", self.mine), ("siphon", self.siphon))
+        """``survey``, ``mine``, ``survey+mine``, ``siphon`` or ``trade``, for logs and status."""
+        parts = (("survey", self.survey), ("mine", self.mine), ("siphon", self.siphon), ("trade", self.trade))
         return "+".join(name for name, part in parts if part is not None)
 
     @property
     def gather(self) -> MineSpec | SiphonSpec | None:
-        """The part that fills the hold and sells it, or None for a survey-only ship."""
+        """The part that fills the hold and sells it, or None for a ship that only surveys or trades."""
         return self.mine or self.siphon
 
     @property
     def work_waypoint(self) -> str:
         if self.gather is not None:
             return self.gather.waypoint
+        if self.trade is not None:
+            return self.trade.route[0]
         assert self.survey is not None and self.survey.waypoint
         return self.survey.waypoint
 
