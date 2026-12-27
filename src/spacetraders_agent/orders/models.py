@@ -174,8 +174,47 @@ class ParkSpec(Strict):
         return value
 
 
+class CurrentSystemSpec(Strict):
+    """Visit the places in the system the ship is in, and record what is there."""
+
+    visit: list[Literal["UNCHARTED", "MARKETPLACE", "SHIPYARD", "JUMP_GATE"]] = Field(
+        ["UNCHARTED", "MARKETPLACE", "SHIPYARD", "JUMP_GATE"], min_length=1
+    )
+    # Charting pays once and shows the place's traits to every player.
+    chart: bool = True
+    scan: bool = True  # only a ship with a sensor array can
+    # Unset = see each market and shipyard once.
+    revisit_prices_after_minutes: float | None = Field(default=None, gt=0.0)
+
+
+class NewSystemsSpec(Strict):
+    """Jump to systems that are not explored yet."""
+
+    # The most one jump may cost. No default: a jump spends credits.
+    max_jump_cost: int = Field(ge=1)
+    max_hops: int = Field(3, ge=1)  # gates away from start_system
+    start_system: str | None = Field(default=None, pattern=r"^[A-Z0-9]+-[A-Z0-9]+$")  # unset = our headquarters
+
+
+class ExploreSpec(Strict):
+    """Fill the shared map: explore the current system, jump to new ones, or both."""
+
+    current_system: CurrentSystemSpec | None = None
+    new_systems: NewSystemsSpec | None = None
+    refuel_below_fraction: float = Field(0.5, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _check_parts(self) -> ExploreSpec:
+        if self.current_system is None and self.new_systems is None:
+            raise ValueError(
+                "set spec.explore.currentSystem ({} takes the defaults), spec.explore.newSystems, or both"
+            )
+        return self
+
+
 class ShipOrdersSpec(Strict):
-    """What one ship does: ``survey``, ``mine``, both of those, ``siphon``, ``trade`` or ``park``."""
+    """What one ship does: ``survey``, ``mine``, both of those, ``siphon``, ``trade``, ``park``
+    or ``explore``."""
 
     ship_symbol: str = Field(min_length=1)
     paused: bool = False
@@ -186,9 +225,14 @@ class ShipOrdersSpec(Strict):
     siphon: SiphonSpec | None = None
     trade: TradeSpec | None = None
     park: ParkSpec | None = None
+    explore: ExploreSpec | None = None
 
     @model_validator(mode="after")
     def _check_work(self) -> ShipOrdersSpec:
+        if self.explore is not None:
+            if self.roles != "explore":
+                raise ValueError("spec.explore cannot be combined with other work; use a separate ship")
+            return self
         if self.park is not None:
             if self.survey is not None or self.mine is not None or self.siphon is not None or self.trade is not None:
                 raise ValueError("spec.park cannot be combined with other work: a parked ship stays where it is")
@@ -206,7 +250,9 @@ class ShipOrdersSpec(Strict):
                 raise ValueError("spec.siphon cannot be combined with spec.survey or spec.mine; use a separate ship")
             return self
         if self.survey is None and self.mine is None:
-            raise ValueError("set spec.survey, spec.mine or both, or spec.siphon, or spec.trade, or spec.park")
+            raise ValueError(
+                "set spec.survey, spec.mine or both, or spec.siphon, or spec.trade, or spec.park, or spec.explore"
+            )
         if self.survey is not None:
             if self.mine is None:
                 if not self.survey.waypoint:
@@ -219,13 +265,14 @@ class ShipOrdersSpec(Strict):
 
     @property
     def roles(self) -> str:
-        """``survey``, ``mine``, ``survey+mine``, ``siphon``, ``trade`` or ``park``, for logs and status."""
+        """The work this ship does, such as ``mine``, ``survey+mine`` or ``explore``, for logs and status."""
         parts = (
             ("survey", self.survey),
             ("mine", self.mine),
             ("siphon", self.siphon),
             ("trade", self.trade),
             ("park", self.park),
+            ("explore", self.explore),
         )
         return "+".join(name for name, part in parts if part is not None)
 

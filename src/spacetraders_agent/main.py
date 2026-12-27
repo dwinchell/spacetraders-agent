@@ -6,6 +6,7 @@
     spacetraders-agent surveys [--waypoint X1-AB12-B7] [--all]
     spacetraders-agent prices [--waypoint X1-AB12-A1] [--good IRON]
     spacetraders-agent shipyards [--waypoint X1-AB12-A2] [--type SHIP_PROBE]
+    spacetraders-agent map [X1-AB12] [--type GAS_GIANT] [--trait SHIPYARD] [--imports HYDROCARBON]
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from pathlib import Path
 
 from spacetraders_agent.api import endpoints
 from spacetraders_agent.api.client import DEFAULT_BASE_URL, HttpTransport
+from spacetraders_agent.api.endpoints import system_of
 from spacetraders_agent.api.errors import AuthError, TransportError
 from spacetraders_agent.costs import CostBook
 from spacetraders_agent.fleet import Fleet
@@ -32,6 +34,7 @@ from spacetraders_agent.orders.source import FileOrdersSource
 from spacetraders_agent.prices import PriceCache
 from spacetraders_agent.sched.scheduler import Scheduler
 from spacetraders_agent.shipyards import ShipyardCache
+from spacetraders_agent.starmap import StarMap
 from spacetraders_agent.state.store import Store
 from spacetraders_agent.surveys import SurveyStore, deposit_counts
 
@@ -138,7 +141,53 @@ def cmd_shipyards(args: argparse.Namespace) -> int:
     return 0
 
 
-async def preflight(scheduler: Scheduler, store: Store) -> None:
+def cmd_map(args: argparse.Namespace) -> int:
+    store = Store(args.db)
+    starmap = StarMap(store.connection)
+    now = datetime.now(timezone.utc)
+    markets = {view.waypoint: view for view in PriceCache(store.connection).views(now)}
+    shipyards = {view.waypoint: view for view in ShipyardCache(store.connection).views(now)}
+    systems = [s for name, s in starmap.systems.items() if args.system in (None, name)]
+    shown = 0
+    if args.system is None and not (args.type or args.trait or args.imports or args.exports or args.uncharted):
+        for s in systems:
+            shown += 1
+            uncharted = sum(not p.charted for p in s.places.values())
+            links = ", ".join(system_of(gate) for gate in starmap.linked_gates(s.symbol))
+            gate = "no gate" if s.gate is None else "gate unfinished" if s.gate.under_construction else "gate"
+            print(
+                f"{s.symbol:<10} {s.type:<13} ({s.x}, {s.y})  {len(s.places)} places, {uncharted} uncharted"
+                f"  {'explored' if s.explored_ts else 'not explored'}  {gate}{' to ' + links if links else ''}"
+            )
+    else:
+        for place in (p for s in systems for p in s.places.values()):
+            market = markets.get(place.symbol)
+            if (
+                (args.type and place.type != args.type)
+                or (args.trait and args.trait not in place.traits)
+                or (args.uncharted and place.charted)
+                or (args.imports and (market is None or args.imports not in market.imports))
+                or (args.exports and (market is None or args.exports not in market.exports))
+            ):
+                continue
+            shown += 1
+            notes = [", ".join(sorted(place.traits))] if place.traits else []
+            notes += ["uncharted"] if not place.charted else []
+            notes += ["under construction"] if place.under_construction else []
+            if market is not None:
+                notes += [f"imports {', '.join(sorted(market.imports))}"] if market.imports else []
+                notes += [f"exports {', '.join(sorted(market.exports))}"] if market.exports else []
+            if place.symbol in shipyards:
+                notes.append(f"sells {', '.join(sorted(shipyards[place.symbol].types))}")
+            print(f"{place.symbol:<14} {place.type:<22} ({place.x}, {place.y})  {'; '.join(notes)}")
+    if not shown:
+        empty = "the map is empty; a ship with explore orders fills it"
+        print("nothing on the map matches" if starmap.systems else empty)
+    store.close()
+    return 0
+
+
+async def preflight(scheduler: Scheduler, store: Store, starmap: StarMap) -> None:
     try:
         status = await scheduler.submit(endpoints.get_status())
     except TransportError as exc:
@@ -151,6 +200,7 @@ async def preflight(scheduler: Scheduler, store: Store) -> None:
         PriceCache(store.connection).clear()
         CostBook(store.connection).clear()
         ShipyardCache(store.connection).clear()
+        starmap.clear()
     if reset_date:
         store.set_meta("reset_date", reset_date)
     next_reset = (status.get("serverResets") or {}).get("next")
@@ -187,7 +237,9 @@ async def run_bot(args: argparse.Namespace) -> int:
     scheduler = Scheduler(transport, max_in_flight=args.max_in_flight)
     surveys = SurveyStore(store.connection)
     prices = PriceCache(store.connection)
-    fleet = Fleet(FileOrdersSource(args.orders, poll_interval=args.poll_interval), scheduler, store, surveys, prices)
+    starmap = StarMap(store.connection)
+    source = FileOrdersSource(args.orders, poll_interval=args.poll_interval)
+    fleet = Fleet(source, scheduler, store, surveys, prices, starmap)
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -198,7 +250,7 @@ async def run_bot(args: argparse.Namespace) -> int:
     sched_task = asyncio.create_task(scheduler.run(), name="scheduler")
     tasks: set[asyncio.Task[object]] = {sched_task}
     try:
-        await preflight(scheduler, store)
+        await preflight(scheduler, store, starmap)
         tasks.add(asyncio.create_task(fleet.run(), name="fleet"))
         tasks.add(asyncio.create_task(log_stats(scheduler, store, args.stats_interval), name="stats"))
         stop_task = asyncio.create_task(stop.wait(), name="stop")
@@ -249,6 +301,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_yards.add_argument("--waypoint", help="only this shipyard")
     p_yards.add_argument("--type", help="only this ship type, such as SHIP_PROBE")
     p_yards.set_defaults(func=cmd_shipyards)
+    p_map = sub.add_parser("map", help="list the systems and places explorers have found")
+    p_map.add_argument("system", nargs="?", help="only this system, such as X1-AB12")
+    p_map.add_argument("--db", type=Path, default=DEFAULT_DB)
+    p_map.add_argument("--type", help="only this type of place, such as GAS_GIANT")
+    p_map.add_argument("--trait", help="only places with this trait, such as SHIPYARD")
+    p_map.add_argument("--imports", metavar="GOOD", help="only markets that import this good")
+    p_map.add_argument("--exports", metavar="GOOD", help="only markets that export this good")
+    p_map.add_argument("--uncharted", action="store_true", help="only places nobody has charted")
+    p_map.set_defaults(func=cmd_map)
 
     p_run = sub.add_parser("run", help="run the bot")
     p_run.add_argument("--orders", type=Path, default=Path("orders"))

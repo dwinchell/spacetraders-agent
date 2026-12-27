@@ -72,6 +72,12 @@ class MarketView:
         return self.age is not None and 0 <= self.age <= max_age
 
 
+@dataclass(frozen=True)
+class MarketSummary:
+    age: float | None  # seconds since a ship of ours saw the prices; None = never
+    sells_fuel: bool
+
+
 def view_of(market: Market) -> MarketView:
     """The view of a market whose response we just received."""
     prices = {
@@ -164,6 +170,17 @@ class PriceCache:
     def views(self, now_wall: datetime) -> list[MarketView]:
         rows = self._db.execute("SELECT * FROM markets ORDER BY waypoint").fetchall()
         return [self._view(row, now_wall) for row in rows]
+
+    def summaries(self, now_wall: datetime) -> dict[str, MarketSummary]:
+        """Every known market with how old its prices are, without the prices themselves."""
+        rows = self._db.execute("SELECT waypoint, priced_ts, imports, exports, exchange FROM markets")
+        return {
+            r["waypoint"]: MarketSummary(
+                age=None if r["priced_ts"] is None else now_wall.timestamp() - r["priced_ts"],
+                sells_fuel=any('"FUEL"' in r[column] for column in ("imports", "exports", "exchange")),
+            )
+            for r in rows
+        }
 
     def _view(self, row: sqlite3.Row, now_wall: datetime) -> MarketView:
         prices = self._db.execute(

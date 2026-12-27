@@ -60,6 +60,13 @@ class Phase(StrEnum):
     BUY = "Buying"
     GO_TO_WAYPOINT = "GoingToWaypoint"
     PARKED = "Parked"
+    READ_MAP = "ReadingMap"
+    GO_TO_PLACE = "GoingToPlace"
+    VISIT = "Visiting"
+    SCAN = "Scanning"
+    GO_TO_FUEL = "GoingToFuel"
+    GO_TO_GATE = "GoingToGate"
+    JUMP = "Jumping"
     IDLE = "Idle"
     ERROR = "Error"
 
@@ -120,6 +127,10 @@ class ShipFacts:
     @property
     def has_gas_processor(self) -> bool:
         return any(m.startswith("MODULE_GAS_PROCESSOR") for m in self.modules)
+
+    @property
+    def has_sensor_array(self) -> bool:
+        return any(m.startswith("MOUNT_SENSOR_ARRAY") for m in self.mounts)
 
     @property
     def docked(self) -> bool:
@@ -347,7 +358,9 @@ class ShipBehavior:
         self.facts.apply(data, now, self.wall_clock())
         data = data if isinstance(data, dict) else {}
         if isinstance(data.get("transaction"), dict):
-            self.prices.record_trade(self.facts.waypoint, data["transaction"])
+            # A jump buys at the gate it leaves, so go by the transaction's own waypoint.
+            waypoint = data["transaction"].get("waypointSymbol") or self.facts.waypoint
+            self.prices.record_trade(waypoint, data["transaction"])
         detail = self._applied(step, data, now)
         log.info("%s %s %s (timeout %s)", self.symbol, step.action, detail, secs(timeout), extra={"ship": self.symbol})
 

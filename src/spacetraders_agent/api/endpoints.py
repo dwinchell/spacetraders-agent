@@ -142,6 +142,43 @@ def get_waypoint(ship: str, waypoint: str, priority: Priority) -> Task:
     )
 
 
+# -- exploring -------------------------------------------------------------
+
+# Reads are tied to the ship so they obey the one-task-per-ship rule.
+PAGE_SIZE = 20  # the most the API returns per page
+
+
+def _read(ship: str, op: str, path: str, priority: Priority, params: dict[str, Any] | None = None) -> Task:
+    return Task(ship=ship, op=op, method="GET", path=path, params=params, priority=priority)
+
+
+def get_system(ship: str, system: str, priority: Priority) -> Task:
+    return _read(ship, "get_system", f"/systems/{system}", priority)
+
+
+def list_waypoints(ship: str, system: str, page: int, priority: Priority) -> Task:
+    params = {"limit": PAGE_SIZE, "page": page}
+    return _read(ship, "list_waypoints", f"/systems/{system}/waypoints", priority, params)
+
+
+def get_jump_gate(ship: str, waypoint: str, priority: Priority) -> Task:
+    return _read(ship, "get_jump_gate", f"/systems/{system_of(waypoint)}/waypoints/{waypoint}/jump-gate", priority)
+
+
+def chart(ship: str, priority: Priority) -> Task:
+    """Chart the place the ship is at. Pays once, and shows its traits to every player."""
+    return _ship_task(ship, "chart", "POST", "chart", priority)
+
+
+def scan_waypoints(ship: str, priority: Priority, not_before: float = 0.0) -> Task:
+    return _ship_task(ship, "scan_waypoints", "POST", "scan/waypoints", priority, not_before=not_before)
+
+
+def jump(ship: str, gate: str, priority: Priority, not_before: float = 0.0) -> Task:
+    """Jump to a connected gate. Buys and uses one antimatter at the current gate's market."""
+    return _ship_task(ship, "jump", "POST", "jump", priority, body={"waypointSymbol": gate}, not_before=not_before)
+
+
 # -- contracts -------------------------------------------------------------
 
 

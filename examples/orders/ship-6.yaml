@@ -1,0 +1,23 @@
+# Explorer: chart the system, look at every market and shipyard, then jump on to new systems.
+# Any ship can do this. A probe flies without fuel, so it never has to look for any.
+# See what it found with: spacetraders-agent map
+apiVersion: fleet.spacetraders-agent.local/v1alpha1
+kind: ShipOrders
+metadata:
+  name: callsign-6
+  labels:
+    role: explorer
+spec:
+  shipSymbol: CALLSIGN-6
+  priorityClass: scouting      # ships that earn go first when requests run short
+  explore:
+    # Set either half, or both: with both, the ship finishes a system before it jumps.
+    currentSystem:
+      visit: [UNCHARTED, MARKETPLACE, SHIPYARD, JUMP_GATE]   # which places; the order settles ties
+      chart: true              # pays once per place, and shows its traits to every player
+      scan: true               # only used by a ship with a sensor array
+      # revisitPricesAfterMinutes: 60   # look at prices again once they are this old
+    newSystems:
+      maxJumpCost: 5000        # required: most credits one jump may cost
+      maxHops: 3               # stay within this many jumps of the start system
+      # startSystem: X1-AB12   # default: the system of your headquarters

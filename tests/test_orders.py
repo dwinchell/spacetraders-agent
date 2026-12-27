@@ -38,6 +38,7 @@ def test_example_files_are_valid():
     assert result.orders["CALLSIGN-2"].spec.roles == "survey"
     assert result.orders["CALLSIGN-3"].spec.roles == "mine"
     assert result.orders["CALLSIGN-4"].spec.roles == "siphon"
+    assert result.orders["CALLSIGN-6"].spec.roles == "explore"
 
 
 def spec_of(body):
@@ -147,6 +148,42 @@ def test_bad_trade_orders_are_rejected(change, problem):
 def test_trade_cannot_be_combined_with_other_work(other):
     with pytest.raises(ValidationError, match="spec.trade cannot be combined"):
         spec_of({"trade": TRADE, **other})
+
+
+def test_explore_orders_and_their_defaults():
+    explore = spec_of({"explore": {"currentSystem": {}}}).explore
+    assert explore.current_system.visit == ["UNCHARTED", "MARKETPLACE", "SHIPYARD", "JUMP_GATE"]
+    assert explore.current_system.chart and explore.current_system.scan
+    assert explore.current_system.revisit_prices_after_minutes is None
+    assert explore.new_systems is None
+    onward = spec_of({"explore": {"newSystems": {"maxJumpCost": 5000}}}).explore
+    assert onward.current_system is None and onward.new_systems.max_hops == 3
+
+
+@pytest.mark.parametrize(
+    ("explore", "problem"),
+    [
+        ({}, "currentSystem"),
+        ({"newSystems": {}}, "maxJumpCost"),
+        ({"newSystems": {"maxJumpCost": 0}}, "maxJumpCost"),
+        ({"newSystems": {"maxJumpCost": 1, "startSystem": "X1-AB12-A1"}}, "startSystem"),
+        ({"currentSystem": {"visit": []}}, "visit"),
+        ({"currentSystem": {"visit": ["GAS_GIANT"]}}, "visit"),
+        ({"currentSystem": {"revisitPricesAfterMinutes": 0}}, "revisitPricesAfterMinutes"),
+        ({"currentSystem": {}, "warp": True}, "warp"),
+    ],
+)
+def test_bad_explore_orders_are_rejected(explore, problem):
+    with pytest.raises(ValidationError, match=problem):
+        spec_of({"explore": explore})
+
+
+@pytest.mark.parametrize(
+    "other", [{"mine": {"waypoint": "A-B-C", "sellMarket": "A-B-D"}}, {"trade": TRADE}, {"park": {"waypoint": "A-B-C"}}]
+)
+def test_explore_cannot_be_combined_with_other_work(other):
+    with pytest.raises(ValidationError, match="spec.explore cannot be combined"):
+        spec_of({"explore": {"currentSystem": {}}, **other})
 
 
 def test_defaults_are_filled(tmp_path):

@@ -94,6 +94,11 @@ class ShipyardCache:
         rows = self._db.execute("SELECT * FROM shipyards ORDER BY waypoint").fetchall()
         return [self._view(row, now_wall) for row in rows]
 
+    def ages(self, now_wall: datetime) -> dict[str, float | None]:
+        """Every known shipyard with how old its prices are, in seconds; None = never seen."""
+        rows = self._db.execute("SELECT waypoint, priced_ts FROM shipyards")
+        return {r["waypoint"]: None if r["priced_ts"] is None else now_wall.timestamp() - r["priced_ts"] for r in rows}
+
     def _view(self, row: sqlite3.Row, now_wall: datetime) -> ShipyardView:
         prices = self._db.execute(
             "SELECT type, supply, price FROM shipyard_prices WHERE waypoint = ? ORDER BY price, type",

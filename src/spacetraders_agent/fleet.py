@@ -7,11 +7,13 @@ import contextlib
 import logging
 from typing import Any, Callable
 
+from spacetraders_agent.behaviors.explorer import Explorer
 from spacetraders_agent.behaviors.merchant import Merchant
 from spacetraders_agent.behaviors.miner import Miner
 from spacetraders_agent.behaviors.parked import ParkedShip
 from spacetraders_agent.orders.models import ShipOrders
 from spacetraders_agent.orders.source import OrdersSource, Snapshot
+from spacetraders_agent.starmap import StarMap
 
 log = logging.getLogger(__name__)
 
@@ -24,10 +26,12 @@ class Fleet:
         store: Any,
         surveys: Any,
         prices: Any = None,
+        starmap: StarMap | None = None,
         *,
         miner_factory: Callable[..., Any] = Miner,
         merchant_factory: Callable[..., Any] = Merchant,
         parked_factory: Callable[..., Any] = ParkedShip,
+        explorer_factory: Callable[..., Any] = Explorer,
         restart_backoff: float = 60.0,
     ) -> None:
         self.source = source
@@ -35,9 +39,11 @@ class Fleet:
         self.store = store
         self.surveys = surveys
         self.prices = prices  # None = each behavior opens the cache in ``store`` itself
+        self.starmap = starmap  # None = opened when the first explorer needs it
         self.miner_factory = miner_factory
         self.merchant_factory = merchant_factory
         self.parked_factory = parked_factory
+        self.explorer_factory = explorer_factory
         self.restart_backoff = restart_backoff
         self._running: dict[str, tuple[str, asyncio.Task[None]]] = {}
 
@@ -81,6 +87,10 @@ class Fleet:
         self._running[ship] = (spec_hash, task)
 
     def _behavior(self, orders: ShipOrders) -> Any:
+        if orders.spec.explore is not None:
+            if self.starmap is None:  # one for all explorers: it keeps them out of each other's way
+                self.starmap = StarMap(self.store.connection)
+            return self.explorer_factory(orders, self.scheduler, self.store, self.prices, self.starmap)
         if orders.spec.trade is not None:
             return self.merchant_factory(orders, self.scheduler, self.store, self.prices)
         if orders.spec.park is not None:

@@ -7,6 +7,7 @@ Unknown fields are ignored so new API fields never break parsing.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
@@ -125,9 +126,16 @@ class WaypointTrait(ApiModel):
 
 
 class Waypoint(ApiModel):
+    """A place in a system. The API hides the traits of an uncharted one behind ``UNCHARTED``."""
+
     symbol: str
     type: str
+    x: int = 0
+    y: int = 0
+    orbits: str | None = None
     traits: list[WaypointTrait] = []
+    chart: dict[str, Any] | None = None
+    is_under_construction: bool | None = None  # None = the response does not say (scans)
 
     def has_trait(self, symbol: str) -> bool:
         return any(t.symbol == symbol for t in self.traits)

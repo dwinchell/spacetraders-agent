@@ -17,6 +17,8 @@ This first version has:
   within limits on margin, buy price and sell price.
 - **Park behavior:** a ship can fly to a waypoint and stay there, to keep a market's or shipyard's prices in view
   or to wait for its next orders.
+- **Explore behavior:** a ship can chart its system, look at the markets and shipyards there, and jump on to new
+  systems. What it finds goes on a shared map that is kept across restarts.
 - **Shared price cache:** every ship at a market records its prices, and merchants use them to decide what to
   buy. Ship prices at shipyards are kept the same way.
 - **Scheduler:** the only code that calls the API. A delay heap holds tasks until their cooldown or arrival
@@ -31,14 +33,14 @@ orders/*.yaml --> FileOrdersSource --> Fleet supervisor --> one behavior per shi
                                                                   v
                        SpaceTraders API <-- rate limiter <-- ready queue <-- delay queue
                                                                   |
-                                                         SQLite: status, events, surveys, prices
+                                                         SQLite: status, events, surveys, prices, map
 ```
 
 - Each ship has at most one task queued or in flight; a behavior awaits the result before deciding again.
 - A behavior keeps the ship's state from API responses (nav, cargo, fuel, cooldown), so it rarely spends a
   request just to look.
-- `decide()` in each of `behaviors/miner.py`, `merchant.py` and `parked.py` is a pure function of the ship's facts
-  and its orders. A restart, a crash or an orders change is just a resync followed by `decide()`.
+- `decide()` in each of `behaviors/miner.py`, `merchant.py`, `parked.py` and `explorer.py` is a pure function of what
+  the ship knows and its orders. A restart, a crash or an orders change is just a resync followed by `decide()`.
 - Waits use durations the server reports, measured on a monotonic clock, because the WSL clock can drift
   after Windows sleeps.
 
@@ -46,8 +48,9 @@ orders/*.yaml --> FileOrdersSource --> Fleet supervisor --> one behavior per shi
 
 `survey` and `mine` are independent fields: set either one, or both. A ship that siphons gas has a `siphon`
 field instead (see [Siphoning gas](#siphoning-gas)), a merchant has a `trade` field (see
-[Trading between markets](#trading-between-markets)), and a ship that should go somewhere and stay there has a
-`park` field (see [Parking a ship](#parking-a-ship)).
+[Trading between markets](#trading-between-markets)), a ship that should go somewhere and stay there has a
+`park` field (see [Parking a ship](#parking-a-ship)), and an explorer has an `explore` field (see
+[Exploring](#exploring)).
 
 ```yaml
 apiVersion: fleet.spacetraders-agent.local/v1alpha1
@@ -115,19 +118,12 @@ whatever the price, refuels, and goes back. `siphon` also takes `jettisonOthers`
 - **One job per ship:** `siphon` cannot be combined with `survey` or `mine`. Surveys only apply to mining.
 - **Not covered:** refining on board with a refinery module (the API's `refine` action).
 
-To find a gas giant and the refineries in a system (`SYS`, for example `X1-AB12`):
+To find a gas giant and the refineries in a system, let any ship [explore](#exploring) there first. Within its first
+minutes it lists every place and reads what the charted markets trade:
 
 ```bash
-TOKEN=$(cat ~/.config/spacetraders-agent/token); API=https://api.spacetraders.io/v2; SYS=X1-AB12
-get() { sleep 0.6; curl -s "$API/systems/$SYS/waypoints$1" -H "Authorization: Bearer $TOKEN"; }
-
-get '?type=GAS_GIANT' | jq -r '.data[].symbol'
-
-for PAGE in 1 2 3; do get "?traits=MARKETPLACE&limit=20&page=$PAGE" | jq -r '.data[].symbol'; done |
-while read -r WP; do
-  get "/$WP/market" | jq -r '.data | select(any(.imports[], .exchange[]; .symbol == "HYDROCARBON"))
-    | "\(.symbol) buys HYDROCARBON, exports \([.exports[].symbol] | join(", "))"'
-done
+.venv/bin/spacetraders-agent map X1-AB12 --type GAS_GIANT
+.venv/bin/spacetraders-agent map X1-AB12 --imports HYDROCARBON
 ```
 
 A `SHIP_SIPHON_DRONE` from a shipyard should come with both parts; check `mounts` and `modules` on the ship.
@@ -203,7 +199,7 @@ The ship flies to `waypoint` and stays until its orders change. On arrival it lo
 - **Neither:** it waits, using no requests. To give a staged ship its job, replace `park` with the new work in its
   orders file; the running bot picks the change up.
 - **Not charted yet:** the game hides what the place has until a ship charts it, which this order does not do. The
-  ship looks again every `checkPricesMinutes`.
+  ship looks again every `checkPricesMinutes`. An [explorer](#exploring) can chart it.
 
 Good to know:
 
@@ -234,6 +230,65 @@ curl -s -X POST https://api.spacetraders.io/v2/my/ships \
 ```
 
 The new ship does nothing until it has an orders file.
+
+### Exploring
+
+```yaml
+spec:
+  shipSymbol: CALLSIGN-6
+  priorityClass: scouting
+  explore:                     # any ship can do this; a probe needs no fuel
+    currentSystem:             # optional; {} takes the defaults
+      visit: [UNCHARTED, MARKETPLACE, SHIPYARD, JUMP_GATE]   # which places; the order settles ties
+      chart: true              # chart what is uncharted
+      scan: true               # only used by a ship with a sensor array
+      revisitPricesAfterMinutes: 60   # leave out to see each market and shipyard only once
+    newSystems:                # optional
+      maxJumpCost: 5000        # required; most credits one jump may cost
+      maxHops: 3               # stay within this many jumps of startSystem
+      startSystem: X1-AB12     # default: the system of your headquarters
+    refuelBelowFraction: 0.5
+```
+
+Set `currentSystem`, `newSystems` or both:
+
+- **`currentSystem` only:** the ship visits the places in the system it is in, nearest first, then rests and looks
+  again every 10 minutes.
+- **`newSystems` only:** the ship finds its way from gate to gate. It reads what is public about each system and
+  charts the gates, without visiting other places.
+- **Both:** it finishes a system, jumps to the nearest one that is not finished, and so on.
+
+What it does:
+
+- **Public facts first:** the list of places, the goods a charted market trades, the ship types a charted shipyard
+  sells and the links of a charted gate can be read from anywhere. The ship reads them from where it is, and flies or
+  jumps only to places where it has to be present: to chart, or to see prices.
+- **Charting:** the game pays credits once for each place, and from then on every player can see its traits. With
+  `chart: false` the ship leaves uncharted places alone, unless a scan shows a market or shipyard there.
+- **Jumping:** a jump uses one antimatter, bought at the gate. The ship looks at the price first and waits while it is
+  over `maxJumpCost`. This limits each jump, not the total. Gates still under construction cannot be used; the ship
+  waits for its own, checks again every half hour, and meanwhile reads the systems within `maxHops` from afar.
+- **Fuel:** it refuels at markets known to sell fuel, goes back to one when the next flight would leave too little,
+  and fills up before a jump. With no known fuel in reach it drifts, which is slow. In a system that sells none it can
+  run dry; a probe cannot.
+- **Several explorers:** they share one map and never head for the same place. With `newSystems`, each takes a system
+  of its own.
+- **Requests:** a new system takes a few requests for its list and one for each market, shipyard and gate. A large
+  `maxHops` can mean hundreds of systems. Set `priorityClass: scouting` so that ships that earn go first.
+- **Not covered:** warping between systems without a gate. `explore` cannot be combined with other work.
+
+Prices go into the caches that every ship shares, so merchants can use them at once. The rest is on the map:
+
+```bash
+.venv/bin/spacetraders-agent map                         # every system, with its gate links
+.venv/bin/spacetraders-agent map X1-AB12                 # every place in one system
+.venv/bin/spacetraders-agent map --type GAS_GIANT        # in every known system
+.venv/bin/spacetraders-agent map --trait SHIPYARD
+.venv/bin/spacetraders-agent map --imports HYDROCARBON   # or --exports
+.venv/bin/spacetraders-agent map X1-AB12 --uncharted
+```
+
+A server reset empties the map.
 
 ### Shared prices
 
@@ -277,6 +332,16 @@ CALLSIGN-5 sell IRON 20 @ 78 = 1560 cr, profit 760 (paid 800); credits 177160 (t
 CALLSIGN-5 lap 2: sold 60 units for 4800 cr, goods 2500 cr, fuel 144 cr, profit 2156 cr
 ```
 
+An explorer logs what it reads, and a summary when a system is finished:
+
+```text
+CALLSIGN-6 list_system X1-AB12: 62 places, 31 uncharted (4 pages)
+CALLSIGN-6 read_market X1-AB12-F50 from afar: 9 goods (timeout 120s)
+CALLSIGN-6 chart X1-AB12-D44: MARKETPLACE, VOLCANIC; 30 uncharted left; credits 176900 (timeout 120s)
+CALLSIGN-6 explored X1-AB12: 62 places, 14 markets, 3 shipyards, 0 still uncharted
+CALLSIGN-6 jump to X1-CD34-I52 for 2900 cr; cooldown 180s; credits 174000 (timeout 120s)
+```
+
 A parked ship logs one line for each reading:
 
 ```text
@@ -289,7 +354,7 @@ before creating the CRD. Unknown fields are rejected, as a CRD schema would. A f
 logged and the ship keeps its last valid orders.
 
 See [`examples/orders/`](examples/orders/) for ready-to-edit files: survey and mine, survey only, mine
-only, siphon, trade, and three for `park`: at a market, at a shipyard, and staged for later.
+only, siphon, trade, explore, and three for `park`: at a market, at a shipyard, and staged for later.
 
 ## Running on Fedora in WSL
 
@@ -315,6 +380,7 @@ $EDITOR orders/ship-1.yaml
 .venv/bin/spacetraders-agent surveys         # stored surveys and what they yielded
 .venv/bin/spacetraders-agent prices          # last known market prices
 .venv/bin/spacetraders-agent shipyards       # last known ship prices
+.venv/bin/spacetraders-agent map             # systems and places explorers have found
 ```
 
 ### As a systemd user service
@@ -347,7 +413,8 @@ next start.
 ```
 
 The scheduler, limiter, queue, orders loader, survey store, price cache and every behavior's decisions are
-tested without network access. Merchants and parked ships also fly in a small simulated game.
+tested without network access. Merchants, parked ships and explorers also fly in small simulated
+games.
 
 ## Layout
 
@@ -366,9 +433,11 @@ src/spacetraders_agent/
   behaviors/miner.py   survey, mine and siphon decisions and runtime
   behaviors/merchant.py trade decisions and runtime
   behaviors/parked.py  park decisions and runtime
+  behaviors/explorer.py explore decisions and runtime
   surveys.py           shared survey store (SQLite)
   prices.py            shared market price cache (SQLite)
   shipyards.py         shared shipyard price cache (SQLite)
+  starmap.py           shared map of systems, places and gate links (SQLite)
   costs.py             what each ship paid for its cargo (SQLite)
   state/store.py       SQLite: status, events, metadata
   fleet.py             one behavior per ShipOrders
