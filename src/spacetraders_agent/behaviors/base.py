@@ -90,6 +90,7 @@ class ShipFacts:
     cooldown_ready_at: float  # monotonic; 0 when no cooldown
     mounts: frozenset[str]
     modules: frozenset[str] = frozenset()
+    speed: int = 0  # 0 = unknown
 
     @classmethod
     def from_ship(cls, ship: Ship, now: float, wall: datetime) -> ShipFacts:
@@ -106,6 +107,7 @@ class ShipFacts:
             cooldown_ready_at=0.0,
             mounts=frozenset(m.symbol for m in ship.mounts),
             modules=frozenset(m.symbol for m in ship.modules),
+            speed=ship.engine.speed if ship.engine is not None else 0,
         )
         facts.apply_nav(ship.nav, now, wall, fresh=False)
         if ship.cooldown is not None and ship.cooldown.remaining_seconds > 0:

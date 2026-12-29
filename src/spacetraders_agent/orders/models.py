@@ -212,9 +212,40 @@ class ExploreSpec(Strict):
         return self
 
 
+class BuyForContractSpec(ContractSpec):
+    """Buy the goods an accepted contract asks for, deliver them, and complete it. Needs a cargo hold."""
+
+    # Markets to buy at. Empty = any market in the contract's system that the
+    # shared price cache knows to sell the goods.
+    buy_at: list[str] = []
+    # The most credits that may go into this contract's goods over its whole
+    # life, counting every ship that buys for it. Required, so that no contract
+    # can use up the whole balance by accident.
+    max_spend: int = Field(ge=1)
+    max_buy_price: int | None = Field(default=None, ge=1)  # per unit
+    # What the contract must leave over: both its payments minus all its goods,
+    # before fuel. Below zero accepts a loss of up to that much.
+    min_profit: int = 0
+    # After finding a price too high, go back for another look this much later.
+    max_price_age_minutes: float = Field(30.0, gt=0.0)
+    refuel_below_fraction: float = Field(0.5, ge=0.0, le=1.0)
+
+    @field_validator("buy_at")
+    @classmethod
+    def _check_markets(cls, value: list[str]) -> list[str]:
+        for waypoint in value:
+            if not _WAYPOINT.match(waypoint):
+                raise ValueError(f"{waypoint!r} is not a full waypoint symbol, such as X1-AB12-A1")
+        if len(set(value)) != len(value):
+            raise ValueError("must not list a market twice")
+        systems = {waypoint.rpartition("-")[0] for waypoint in value}
+        if len(systems) > 1:
+            raise ValueError(f"must stay in one system, found {', '.join(sorted(systems))}")
+        return value
+
+
 class ShipOrdersSpec(Strict):
-    """What one ship does: ``survey``, ``mine``, both of those, ``siphon``, ``trade``, ``park``
-    or ``explore``."""
+    """What one ship does: one of the fields below that say what, or both ``survey`` and ``mine``."""
 
     ship_symbol: str = Field(min_length=1)
     paused: bool = False
@@ -226,12 +257,20 @@ class ShipOrdersSpec(Strict):
     trade: TradeSpec | None = None
     park: ParkSpec | None = None
     explore: ExploreSpec | None = None
+    contract: BuyForContractSpec | None = None
 
     @model_validator(mode="after")
     def _check_work(self) -> ShipOrdersSpec:
         if self.explore is not None:
             if self.roles != "explore":
                 raise ValueError("spec.explore cannot be combined with other work; use a separate ship")
+            return self
+        if self.contract is not None:
+            if self.roles != "contract":
+                raise ValueError(
+                    "spec.contract cannot be combined with other work; to deliver goods that the ship mines or"
+                    " siphons, set contract inside spec.mine or spec.siphon instead"
+                )
             return self
         if self.park is not None:
             if self.survey is not None or self.mine is not None or self.siphon is not None or self.trade is not None:
@@ -251,7 +290,8 @@ class ShipOrdersSpec(Strict):
             return self
         if self.survey is None and self.mine is None:
             raise ValueError(
-                "set spec.survey, spec.mine or both, or spec.siphon, or spec.trade, or spec.park, or spec.explore"
+                "set spec.survey, spec.mine or both, or spec.siphon, or spec.trade, or spec.park, or spec.explore,"
+                " or spec.contract"
             )
         if self.survey is not None:
             if self.mine is None:
@@ -273,6 +313,7 @@ class ShipOrdersSpec(Strict):
             ("trade", self.trade),
             ("park", self.park),
             ("explore", self.explore),
+            ("contract", self.contract),
         )
         return "+".join(name for name, part in parts if part is not None)
 
@@ -289,6 +330,8 @@ class ShipOrdersSpec(Strict):
             return self.trade.route[0]
         if self.park is not None:
             return self.park.waypoint
+        if self.contract is not None:
+            return self.contract.buy_at[0] if self.contract.buy_at else ""  # the contract itself says where to
         assert self.survey is not None and self.survey.waypoint
         return self.survey.waypoint
 

@@ -32,6 +32,7 @@ def facts(
     modules=(),
     flight_mode="CRUISE",
     cooldown_ready_at=0.0,
+    speed=0,
 ):
     items = [CargoItem(symbol=s, units=u) for s, u in (cargo or {}).items()]
     return ShipFacts(
@@ -47,6 +48,7 @@ def facts(
         cooldown_ready_at=cooldown_ready_at,
         mounts=frozenset(mounts),
         modules=frozenset(modules),
+        speed=speed,
     )
 
 
