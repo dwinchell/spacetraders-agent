@@ -9,12 +9,14 @@ from typing import Any, Callable
 
 from spacetraders_agent.behaviors.contractor import Contractor
 from spacetraders_agent.behaviors.explorer import Explorer
+from spacetraders_agent.behaviors.hauler import Hauler
 from spacetraders_agent.behaviors.merchant import Merchant
 from spacetraders_agent.behaviors.miner import Miner
 from spacetraders_agent.behaviors.parked import ParkedShip
 from spacetraders_agent.contracts import ContractBook
+from spacetraders_agent.loading import LoadingZone
 from spacetraders_agent.orders.models import ShipOrders
-from spacetraders_agent.orders.source import OrdersSource, Snapshot
+from spacetraders_agent.orders.source import OrdersSource, Snapshot, handover_notes
 from spacetraders_agent.starmap import StarMap
 
 log = logging.getLogger(__name__)
@@ -35,6 +37,7 @@ class Fleet:
         parked_factory: Callable[..., Any] = ParkedShip,
         explorer_factory: Callable[..., Any] = Explorer,
         contractor_factory: Callable[..., Any] = Contractor,
+        hauler_factory: Callable[..., Any] = Hauler,
         restart_backoff: float = 60.0,
     ) -> None:
         self.source = source
@@ -48,6 +51,8 @@ class Fleet:
         self.parked_factory = parked_factory
         self.explorer_factory = explorer_factory
         self.contractor_factory = contractor_factory
+        self.hauler_factory = hauler_factory
+        self.zone = LoadingZone()  # where haulers and the ships that load them meet
         self.restart_backoff = restart_backoff
         self._running: dict[str, tuple[str, asyncio.Task[None]]] = {}
 
@@ -74,6 +79,9 @@ class Fleet:
         ContractBook(self.store.connection).keep_only(
             {ship: o.spec.contract.contract_id for ship, o in snapshot.items() if o.spec.contract is not None}
         )
+
+        for note in handover_notes(snapshot):
+            log.warning(note)
 
         for ship, orders in snapshot.items():
             spec_hash = orders.spec_hash()
@@ -107,7 +115,9 @@ class Fleet:
             return self.parked_factory(orders, self.scheduler, self.store, self.prices)
         if orders.spec.contract is not None:
             return self.contractor_factory(orders, self.scheduler, self.store, self.prices)
-        return self.miner_factory(orders, self.scheduler, self.store, self.surveys, self.prices)
+        if orders.spec.haul is not None:
+            return self.hauler_factory(orders, self.scheduler, self.store, self.prices, self.zone)
+        return self.miner_factory(orders, self.scheduler, self.store, self.surveys, self.prices, self.zone)
 
     async def _supervise(self, orders: ShipOrders) -> None:
         ship = orders.spec.ship_symbol

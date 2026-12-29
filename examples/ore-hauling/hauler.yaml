@@ -1,0 +1,19 @@
+# The hauler: waits at the asteroid while the miners fill it, then sells the
+# load. Any ship with a cargo hold can do this; a bigger hold means fewer trips.
+apiVersion: fleet.spacetraders-agent.local/v1alpha1
+kind: ShipOrders
+metadata:
+  name: callsign-5
+  labels:
+    role: hauler
+spec:
+  shipSymbol: CALLSIGN-5
+  haul:
+    waypoint: X1-AB12-B7       # the same place as the miners' waypoint
+    sellMarket: X1-AB12-B6
+    unloadAtCargoFraction: 0.9 # leave once the hold is this full
+    # maxWaitMinutes: 30       # leave with less than that after half an hour
+    # goods: [IRON_ORE]        # take only these; leave out to take everything
+    # Uncomment to deliver goods for an accepted contract before selling the rest.
+    # contract:
+    #   contractId: replace-with-contract-id

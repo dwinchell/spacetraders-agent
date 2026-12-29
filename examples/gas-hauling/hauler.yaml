@@ -1,0 +1,12 @@
+# Carry gas from the siphoners to the refinery.
+apiVersion: fleet.spacetraders-agent.local/v1alpha1
+kind: ShipOrders
+metadata:
+  name: callsign-7
+  labels:
+    role: hauler
+spec:
+  shipSymbol: CALLSIGN-7
+  haul:
+    waypoint: X1-AB12-C40      # the same place as the siphoner's waypoint
+    sellMarket: X1-AB12-F50    # the refinery: a market that imports HYDROCARBON

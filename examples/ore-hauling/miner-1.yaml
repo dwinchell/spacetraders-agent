@@ -1,0 +1,16 @@
+# A team of three: two miners that stay at the asteroid and one hauler.
+# This miner also surveys, and the other one uses its surveys.
+apiVersion: fleet.spacetraders-agent.local/v1alpha1
+kind: ShipOrders
+metadata:
+  name: callsign-3
+  labels:
+    role: miner
+spec:
+  shipSymbol: CALLSIGN-3
+  survey:
+    maxActiveSurveys: 10
+  mine:
+    waypoint: X1-AB12-B7
+    transferToHauler: true     # in place of sellMarket: stay here and load any hauler that comes
+    keep: [IRON_ORE, COPPER_ORE, ALUMINUM_ORE]   # drop what the hauler's market does not buy

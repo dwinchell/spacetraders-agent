@@ -40,6 +40,7 @@ TIME_MARGIN = 0.5  # seconds added to server-reported waits so we never act earl
 # Each API call gets a deadline: if it has not started this long after it may
 # run, the scheduler drops it and the behavior decides again from fresh facts.
 OP_TIMEOUT = 120.0
+LOCK_RETRY_SECONDS = 1.0  # after error 4002: another request was using the same ship, credits or contract
 IDLE_SECONDS = 60.0  # how long a ship with nothing to do rests before it looks again
 
 
@@ -67,6 +68,10 @@ class Phase(StrEnum):
     GO_TO_FUEL = "GoingToFuel"
     GO_TO_GATE = "GoingToGate"
     JUMP = "Jumping"
+    TRANSFER = "TransferringCargo"
+    WAIT_FOR_HAULER = "WaitingForHauler"
+    GO_TO_PICKUP = "GoingToPickup"
+    LOAD = "Loading"
     IDLE = "Idle"
     ERROR = "Error"
 

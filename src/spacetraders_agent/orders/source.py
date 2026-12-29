@@ -35,6 +35,35 @@ class LoadResult:
     errors: dict[str, str] = field(default_factory=dict)  # file name -> problem
 
 
+def handover_notes(orders: Snapshot) -> list[str]:
+    """Orders that are valid on their own but leave a hauler and the ships that load it apart."""
+    haulers = [o.spec for o in orders.values() if o.spec.haul is not None]
+    givers = [o.spec for o in orders.values() if o.spec.gather is not None and o.spec.gather.transfer_to_hauler]
+    notes = []
+    for spec in givers:
+        here = [h.haul for h in haulers if h.haul and h.haul.waypoint == spec.work_waypoint]
+        if not here:
+            notes.append(
+                f"{spec.ship_symbol} transfers its cargo to haulers at {spec.work_waypoint}, but no haul orders name"
+                " that waypoint; it will stop when its hold is full"
+            )
+            continue
+        assert spec.gather is not None
+        if all(h.goods for h in here):
+            left = [good for good in spec.gather.keep if not any(good in h.goods for h in here)]
+            if left:
+                notes.append(
+                    f"{spec.ship_symbol} keeps {', '.join(left)}, which no hauler at {spec.work_waypoint} lists in goods"
+                )
+    for spec in haulers:
+        if not any(g.work_waypoint == spec.work_waypoint for g in givers):
+            notes.append(
+                f"{spec.ship_symbol} loads at {spec.work_waypoint}, but no mine or siphon orders there set"
+                " transferToHauler; it will wait for cargo"
+            )
+    return notes
+
+
 def parse_orders_file(path: Path) -> ShipOrders:
     """Parse one file holding exactly one ShipOrders document."""
     with path.open("r", encoding="utf-8") as fh:

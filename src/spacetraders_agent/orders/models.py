@@ -50,15 +50,33 @@ class ContractSpec(Strict):
 
 
 class GatherSpec(Strict):
-    """What ``mine`` and ``siphon`` share: fill the hold at ``waypoint``, sell at ``sell_market``."""
+    """What ``mine`` and ``siphon`` share: fill the hold at ``waypoint``, then unload it.
+
+    Either the ship flies to ``sell_market`` itself, or it stays at ``waypoint``
+    and transfers its cargo to ships whose ``haul`` orders load there.
+    """
 
     waypoint: str = Field(min_length=1)
-    sell_market: str = Field(min_length=1)
+    sell_market: str | None = Field(default=None, min_length=1)
+    transfer_to_hauler: bool = False
     keep: list[str] = []  # empty = keep everything
     jettison_others: bool = True
+    # The hold counts as full at this share: time to fly to the market, or to
+    # stop gathering until a hauler has room. Haulers are loaded at any level.
     unload_at_cargo_fraction: float = Field(0.9, gt=0.0, le=1.0)
     refuel_below_fraction: float = Field(0.5, ge=0.0, le=1.0)
     contract: ContractSpec | None = None
+
+    @model_validator(mode="after")
+    def _check_unloading(self) -> GatherSpec:
+        if self.transfer_to_hauler:
+            if self.sell_market is not None:
+                raise ValueError("set sellMarket or transferToHauler, not both; the hauler's orders name the market")
+            if self.contract is not None:
+                raise ValueError("a ship with transferToHauler delivers nothing itself; put contract in the haul orders")
+        elif self.sell_market is None:
+            raise ValueError("set sellMarket, or transferToHauler: true to stay on station and load haulers")
+        return self
 
 
 class MineSpec(GatherSpec):
@@ -76,6 +94,31 @@ class SiphonSpec(GatherSpec):
     ``sell_market`` is the refinery: any market that buys the gas. The game has
     no refinery waypoint type.
     """
+
+
+class HaulSpec(Strict):
+    """Carry what mining and siphoning ships gather. Needs a cargo hold.
+
+    The ship waits at ``waypoint`` while ships whose ``mine`` or ``siphon``
+    orders name the same waypoint and set ``transferToHauler`` fill its hold.
+    Then it delivers what the contract needs and sells the rest.
+    """
+
+    waypoint: str = Field(min_length=1)  # the asteroid or gas giant to load at
+    sell_market: str = Field(min_length=1)
+    goods: list[str] = []  # what to take aboard; empty = everything offered
+    unload_at_cargo_fraction: float = Field(0.9, gt=0.0, le=1.0)  # leave once the hold is this full
+    # Leave with whatever is aboard after this long at the waypoint. Unset =
+    # wait for the fraction above. An empty ship always waits.
+    max_wait_minutes: float | None = Field(default=None, gt=0.0)
+    refuel_below_fraction: float = Field(0.5, ge=0.0, le=1.0)
+    contract: ContractSpec | None = None
+
+    @model_validator(mode="after")
+    def _check_places(self) -> HaulSpec:
+        if self.sell_market == self.waypoint:
+            raise ValueError("spec.haul.sellMarket must be a different place from spec.haul.waypoint")
+        return self
 
 
 def _check_margin(value: int | str | None) -> int | str | None:
@@ -254,6 +297,7 @@ class ShipOrdersSpec(Strict):
     survey: SurveySpec | None = None
     mine: MineSpec | None = None
     siphon: SiphonSpec | None = None
+    haul: HaulSpec | None = None
     trade: TradeSpec | None = None
     park: ParkSpec | None = None
     explore: ExploreSpec | None = None
@@ -268,9 +312,13 @@ class ShipOrdersSpec(Strict):
         if self.contract is not None:
             if self.roles != "contract":
                 raise ValueError(
-                    "spec.contract cannot be combined with other work; to deliver goods that the ship mines or"
-                    " siphons, set contract inside spec.mine or spec.siphon instead"
+                    "spec.contract cannot be combined with other work; to deliver goods that the ship mines,"
+                    " siphons or hauls, set contract inside spec.mine, spec.siphon or spec.haul instead"
                 )
+            return self
+        if self.haul is not None:
+            if self.roles != "haul":
+                raise ValueError("spec.haul cannot be combined with other work; use a separate ship")
             return self
         if self.park is not None:
             if self.survey is not None or self.mine is not None or self.siphon is not None or self.trade is not None:
@@ -290,8 +338,8 @@ class ShipOrdersSpec(Strict):
             return self
         if self.survey is None and self.mine is None:
             raise ValueError(
-                "set spec.survey, spec.mine or both, or spec.siphon, or spec.trade, or spec.park, or spec.explore,"
-                " or spec.contract"
+                "set spec.survey, spec.mine or both, or one of spec.siphon, spec.haul, spec.trade, spec.park,"
+                " spec.explore and spec.contract"
             )
         if self.survey is not None:
             if self.mine is None:
@@ -310,6 +358,7 @@ class ShipOrdersSpec(Strict):
             ("survey", self.survey),
             ("mine", self.mine),
             ("siphon", self.siphon),
+            ("haul", self.haul),
             ("trade", self.trade),
             ("park", self.park),
             ("explore", self.explore),
@@ -319,13 +368,15 @@ class ShipOrdersSpec(Strict):
 
     @property
     def gather(self) -> MineSpec | SiphonSpec | None:
-        """The part that fills the hold and sells it, or None for a ship that does neither."""
+        """The part that fills the hold from an asteroid or gas giant, or None for a ship that does neither."""
         return self.mine or self.siphon
 
     @property
     def work_waypoint(self) -> str:
         if self.gather is not None:
             return self.gather.waypoint
+        if self.haul is not None:
+            return self.haul.waypoint
         if self.trade is not None:
             return self.trade.route[0]
         if self.park is not None:

@@ -1,0 +1,13 @@
+# The second miner. Add more like it; the hauler needs no change.
+apiVersion: fleet.spacetraders-agent.local/v1alpha1
+kind: ShipOrders
+metadata:
+  name: callsign-4
+  labels:
+    role: miner
+spec:
+  shipSymbol: CALLSIGN-4
+  mine:
+    waypoint: X1-AB12-B7
+    transferToHauler: true
+    keep: [IRON_ORE, COPPER_ORE, ALUMINUM_ORE]

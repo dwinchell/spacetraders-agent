@@ -7,11 +7,12 @@
 - "Agent" in this project means only the AI agent that will be added later. The SpaceTraders API also
   uses "agent" for a player account: call that a player in our code, and never name ships, orders or any
   new abstraction an agent.
-- Keep `decide()` in `behaviors/miner.py`, `behaviors/merchant.py`, `behaviors/parked.py`,
-  `behaviors/explorer.py` and `behaviors/contractor.py` pure (no I/O) and cover new decisions in
-  `tests/test_miner_decide.py`, `tests/test_merchant_decide.py`, `tests/test_parked.py`,
-  `tests/test_explorer_decide.py` and `tests/test_contractor.py`.
+- Keep `decide()` in each of `behaviors/miner.py`, `hauler.py`, `merchant.py`, `parked.py`, `explorer.py` and
+  `contractor.py` pure (no I/O) and cover new decisions in `tests/test_miner_decide.py`, `test_hauler_decide.py`,
+  `test_merchant_decide.py`, `test_parked.py`, `test_explorer_decide.py` and `test_contractor.py`.
 - No code accepts or negotiates a contract: that is the player's decision.
+- Ships that hand cargo to each other meet in the shared `LoadingZone` (`loading.py`); the giving ship makes the
+  API call. Test such pairs with the simulated game in `tests/fleet_game.py`.
 - Every market a ship reads goes into the shared `PriceCache`, and every shipyard into `ShipyardCache`;
   `ShipBehavior` does this for all behaviors.
 - Systems, places and gate links go into the shared `StarMap`. Use the one instance the `Fleet` holds: it also keeps
